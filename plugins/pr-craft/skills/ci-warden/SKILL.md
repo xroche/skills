@@ -250,11 +250,22 @@ diff touches no job name, matrix axis or runner before you push.
 ask whether the checks finished pays a full context re-read per wake. It buys
 what auto-merge does for free.
 
-Schedule one sweep, at about the length of one CI run, so 20 to 30 minutes for
-most repositories. A sweep a few hours apart lets a PR sit for hours after its
-blocker clears, because nobody tells its owner to resume. A sweep is not a poll:
-it pushes owners rather than waiting on a check, so its cost buys movement.
-Between sweeps, arm auto-merge and let the forge do the waiting.
+Schedule each sweep as a one-shot, and let the sweep pick when the next one
+runs. Back off exponentially while CI is the bottleneck:
+
+- **Start at about one CI run**, so 20 to 30 minutes for most repositories.
+- **Double the wait when CI is overloaded.** Runs are queued for longer than
+  one run takes, or the sweep found nothing an owner could act on. Another
+  check cannot speed up a queue that is waiting for runners.
+- **Return to the start when something moves**: a merge, a push, a new red,
+  a PR unblocked, or a message from an owner.
+- **Cap the wait at about two hours.** A longer gap lets a PR sit after its
+  blocker clears, because nobody tells its owner to resume.
+
+A sweep is not a poll. It pushes owners rather than waiting on a check. A
+sweep that finds nothing to push costs a context re-read and buys nothing. The
+backoff spends sweeps only where they can move something. Between
+sweeps, arm auto-merge and let the forge do the waiting.
 
 A wake prompt that works, because it carries the traps rather than assuming they
 are remembered:
@@ -274,6 +285,8 @@ are remembered:
 > 5. Say which non-required legs are red, and what each of them covers.
 > 6. If nothing changed, say so in one line. End the watch only when no PR is
 >    open, never because the rest are waiting.
+> 7. Schedule the next sweep: back at the start interval if something moved,
+>    else double the last wait while CI is overloaded, up to the cap.
 
 Report in a fixed small number of lines. A warden who writes an essay per sweep
 is a warden nobody reads by morning.
@@ -306,7 +319,8 @@ coverage for a platform or a sanitizer.
 - Never re-run or push to work that is not yours.
 - Correct wrong advice to everyone who received it, as soon as you know.
 - No outward-facing action without a go-ahead for that specific item.
-- One scheduled sweep at about a CI run's length, never a polling loop.
+- One sweep at a time, backing off while CI is overloaded, never a polling
+  loop.
 
 ## Background
 
