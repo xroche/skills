@@ -18,8 +18,8 @@ party or the runner image. It rarely points at anybody's diff.
 
 **The job is convergence, not diagnosis.** A warden succeeds when every PR in
 the queue has merged. Some PRs are stuck with no red at all. They are green but
-unarmed, wait on a sibling that has since landed, or belong to a session that
-went quiet. No log shows them. Diagnosing a red is one way to move a PR forward.
+unarmed, wait on a sibling that has since landed, or have an owner that went
+quiet. No log shows them. Diagnosing a red is one way to move a PR forward.
 Telling its owner the next step is the other.
 
 The failure this skill exists to prevent is not a missed red. It is a warden who
@@ -188,6 +188,9 @@ make sure its owner knows.
 | No push and no reply for longer than a sweep | Ask the owner what blocks it |
 | Waiting on a human decision | Ask that human now, then keep watching |
 
+Message a session or agent directly. A PR comment to a person still needs the
+go-ahead described below.
+
 A message that does not name the next step is a report, not a push. Write
 "merge the base into it, renumber the duplicate test, arm it". Do not write "#42 is
 red on the test-names check".
@@ -195,10 +198,10 @@ red on the test-names check".
 ### "Parked" is not "converged"
 
 A PR waiting on a human's answer has not converged, and neither has the PR that
-waits on it. Ask the question the moment it appears, even at 03:00: the human
-can answer at breakfast, but only if they were asked. Never end the watch
-because everything left is waiting. The watch ends when the queue is empty, or
-when the human you report to says so.
+waits on it. Ask the question the moment it appears, even at 03:00, because
+the human can answer at breakfast only if they were asked. Never end the watch
+because everything left is waiting. The watch ends when no PR is open, or when
+the human you report to says stop.
 
 ## Coordinating with other people and agents
 
@@ -228,9 +231,9 @@ settled this either stalls at 03:00 waiting for someone asleep, or oversteps.
 
 Default to the narrow reading. Nothing outward-facing (an issue comment, a
 tracker entry, a merge of someone else's work) without a specific go-ahead for
-that item. Posting it wrongly cannot be recalled. But holding an action is not
-holding the question. Send the ask as soon as you have it, so the answer does
-not wait for the morning.
+that item. Posting it wrongly cannot be recalled. Hold the action, but not the
+question. Send the ask as soon as you have it, so the answer does not wait for
+the morning.
 
 ## Do not repair the file that gates everything, at speed
 
@@ -251,21 +254,23 @@ ask whether the checks finished pays a full context re-read per wake. It buys
 what auto-merge does for free.
 
 Schedule each sweep as a one-shot, and let the sweep pick when the next one
-runs. Back off exponentially while CI is the bottleneck:
+runs. Back off exponentially while CI is overloaded:
 
 - **Start at about one CI run**, so 20 to 30 minutes for most repositories.
-- **Double the wait when CI is overloaded.** Runs are queued for longer than
-  one run takes, or the sweep found nothing an owner could act on. Another
-  check cannot speed up a queue that is waiting for runners.
-- **Return to the start when something moves**: a merge, a push, a new red,
-  a PR unblocked, or a message from an owner.
+- **Go back to the start interval when something moved**, such as a merge, a
+  push, a new red or an owner's message. Your own messages do
+  not count.
+- **Otherwise double the wait.** A long runner queue is the usual cause, and
+  another sweep cannot shorten it.
+- **Never wait less than the oldest queued run has waited.** A run that sat in
+  the queue for an hour will not finish in twenty minutes.
 - **Cap the wait at about two hours.** A longer gap lets a PR sit after its
   blocker clears, because nobody tells its owner to resume.
 
-A sweep is not a poll. It pushes owners rather than waiting on a check. A
-sweep that finds nothing to push costs a context re-read and buys nothing. The
-backoff spends sweeps only where they can move something. Between
-sweeps, arm auto-merge and let the forge do the waiting.
+Carry the current wait in the wake prompt or a state file, because a one-shot
+does not remember it. A sweep is not a poll: it pushes owners rather than
+waiting on a check. Between sweeps, arm auto-merge and let the forge do the
+waiting.
 
 A wake prompt that works, because it carries the traps rather than assuming they
 are remembered:
@@ -273,7 +278,7 @@ are remembered:
 > Warden check. Be concise and do not re-explain context you hold.
 >
 > 1. List open PRs with their mergeable state, auto-merge status and failing
->    checks.
+>    checks, and the age of the oldest queued run.
 > 2. Read the log before judging any failure. A re-run rewrites a conclusion,
 >    so read attempt 1 or the tally undercounts.
 > 3. If one signature appears on two or more PRs, diagnose the root cause. Check
@@ -284,11 +289,10 @@ are remembered:
 >    since the last sweep. Ask the human any decision a PR waits on, now.
 > 5. Say which non-required legs are red, and what each of them covers.
 > 6. If nothing changed, say so in one line. End the watch only when no PR is
->    open, never because the rest are waiting.
-> 7. Schedule the next sweep: back at the start interval if something moved,
->    else double the last wait while CI is overloaded, up to the cap.
+>    open or the human says stop, never because the rest are waiting.
+> 7. Schedule the next sweep with the backoff rules, and record the new wait.
 
-Report in a fixed small number of lines. A warden who writes an essay per sweep
+Report one line per PR, plus one. A warden who writes an essay per sweep
 is a warden nobody reads by morning.
 
 ## Record the repository's own facts once
@@ -306,7 +310,6 @@ coverage for a platform or a sanitizer.
 
 - Every sweep moves every PR one step: name the next step, and send it to the
   owner.
-- A PR waiting on a decision is not converged. Ask now, and keep watching.
 - Establish how widespread a failure is before you diagnose it. One PR and the
   whole queue are different problems with different owners.
 - Read attempt 1 whenever a count decides something.
@@ -319,8 +322,7 @@ coverage for a platform or a sanitizer.
 - Never re-run or push to work that is not yours.
 - Correct wrong advice to everyone who received it, as soon as you know.
 - No outward-facing action without a go-ahead for that specific item.
-- One sweep at a time, backing off while CI is overloaded, never a polling
-  loop.
+- One sweep at a time, backing off while nothing moves, never a polling loop.
 
 ## Background
 
@@ -341,10 +343,9 @@ had been rewritten by a re-run. One repair premised on a global outage was overt
 API call. A sibling leg on the same run had reached that endpoint successfully.
 
 A second night showed the opposite failure. The warden diagnosed every red
-correctly and swept every two hours. At 06:00 it called the queue converged,
-because the PRs left were waiting: one on a human's answer, one on the first.
-Nothing moved for two hours. The diagnoses were right, but nobody had pushed the
-work.
+correctly. At 06:00 it called the queue converged, because the PRs left were
+waiting, one on a human's answer and one on that PR. Nothing moved for two
+hours. The diagnoses were right, but nobody had pushed the work.
 
 ---
 
