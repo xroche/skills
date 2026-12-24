@@ -200,8 +200,8 @@ red on the test-names check".
 A PR waiting on a human's answer has not converged, and neither has the PR that
 waits on it. Ask the question the moment it appears, even at 03:00, because
 the human can answer at breakfast only if they were asked. Never end the watch
-because everything left is waiting. The watch ends when no PR is open, or when
-the human you report to says stop.
+because everything left is waiting. The watch ends when no PR in the queue is
+open, or when the human you report to says stop.
 
 ## Coordinating with other people and agents
 
@@ -254,21 +254,22 @@ ask whether the checks finished pays a full context re-read per wake. It buys
 what auto-merge does for free.
 
 Schedule each sweep as a one-shot, and let the sweep pick when the next one
-runs. Back off exponentially while CI is overloaded:
+runs. Back off exponentially while nothing moves:
 
 - **Start at about one CI run**, so 20 to 30 minutes for most repositories.
 - **Go back to the start interval when something moved**, such as a merge, a
-  push, a new red or an owner's message. Your own messages do
-  not count.
+  push, a new red or an owner's decision. An acknowledgement of your own
+  message does not count.
 - **Otherwise double the wait.** A long runner queue is the usual cause, and
   another sweep cannot shorten it.
-- **Never wait less than the oldest queued run has waited.** A run that sat in
-  the queue for an hour will not finish in twenty minutes.
+- **Never wait less than the oldest queued run has waited**, up to the cap. A
+  run that sat in the queue for an hour will not finish in twenty minutes.
 - **Cap the wait at about two hours.** A longer gap lets a PR sit after its
   blocker clears, because nobody tells its owner to resume.
 
-Carry the current wait in the wake prompt or a state file, because a one-shot
-does not remember it. A sweep is not a poll: it pushes owners rather than
+Keep the current wait and each PR's head SHA and failing checks in a state
+file. A one-shot remembers nothing, and "moved" means "differs from the last
+sweep". A sweep is not a poll: it pushes owners rather than
 waiting on a check. Between sweeps, arm auto-merge and let the forge do the
 waiting.
 
@@ -277,22 +278,26 @@ are remembered:
 
 > Warden check. Be concise and do not re-explain context you hold.
 >
-> 1. List open PRs with their mergeable state, auto-merge status and failing
->    checks, and the age of the oldest queued run.
+> 1. List open PRs with their head SHA, mergeable state, auto-merge status and
+>    failing checks, and the age of the oldest queued run. Compare with the
+>    state file.
 > 2. Read the log before judging any failure. A re-run rewrites a conclusion,
 >    so read attempt 1 or the tally undercounts.
 > 3. If one signature appears on two or more PRs, diagnose the root cause. Check
 >    whether the base branch has it too. Tell the others what you found and what
 >    you are doing, and fix it if it is ours.
-> 4. For every PR, name its next step and its owner. Send the owner that step
->    when the PR is green but unarmed, behind, unblocked by a merge, or idle
->    since the last sweep. Ask the human any decision a PR waits on, now.
+> 4. For every PR, name its next step and its owner. Send that step when the
+>    PR is green but unarmed, behind, unblocked by a merge, or idle since the
+>    last sweep. Message the owner directly, never by a PR comment without a
+>    go-ahead. Ask the human any decision a PR waits on, now.
 > 5. Say which non-required legs are red, and what each of them covers.
-> 6. If nothing changed, say so in one line. End the watch only when no PR is
->    open or the human says stop, never because the rest are waiting.
-> 7. Schedule the next sweep with the backoff rules, and record the new wait.
+> 6. End the watch only when no PR in the queue is open or the human says
+>    stop, never because the rest are waiting.
+> 7. Schedule the next sweep with the backoff rules, and write the new wait and
+>    each PR's state to the state file.
 
-Report one line per PR, plus one. A warden who writes an essay per sweep
+Report one line per PR plus a summary line. If nothing changed, write the
+summary line alone. A warden who writes an essay per sweep
 is a warden nobody reads by morning.
 
 ## Record the repository's own facts once
