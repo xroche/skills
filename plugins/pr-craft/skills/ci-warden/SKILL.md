@@ -267,8 +267,8 @@ runs. Back off exponentially while nothing moves:
 - **Cap the wait at about two hours.** A longer gap lets a PR sit after its
   blocker clears, because nobody tells its owner to resume.
 
-Keep the current wait and each PR's head SHA and failing checks in a state
-file. A one-shot remembers nothing, and "moved" means "differs from the last
+Keep the current wait and each PR's head SHA, merge state and failing checks
+in a state file. A one-shot remembers nothing, and "moved" means "differs from the last
 sweep". A sweep is not a poll: it pushes owners rather than
 waiting on a check. Between sweeps, arm auto-merge and let the forge do the
 waiting.
