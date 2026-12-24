@@ -168,9 +168,10 @@ run was for. When the branch has moved since, the stale run starts. The
 concurrency group then cancels the fresh run on the current head, so the PR is
 left with no CI at all. Some runs refuse to re-run outright.
 
-Push instead, or merge the base branch in. A push produces a head the queue will
-not cancel. Merging the base does two jobs, because it also pulls in whatever
-landed while the branch sat there.
+Push the fix instead, because a push produces a head the queue will not cancel.
+Do not merge the base branch in to restart CI. Merge it only on a git conflict,
+or when the PR must adapt to a change that landed on the base. A PR that is
+green on its own base merges as it is, with no fresh run on the latest base.
 
 ## Every sweep moves every PR one step
 
@@ -182,7 +183,8 @@ make sure its owner knows.
 |---|---|
 | Red | Diagnose, then give the owner the cause and the fix |
 | Green, auto-merge off | The owner runs its review and arms it |
-| Behind the base, or conflicted | The owner merges the base in |
+| Conflicted, or must adapt to a change on the base | The owner merges the base in |
+| Behind the base but green | Nothing: it merges as it is |
 | Waiting on a sibling PR that has merged | The owner resumes now |
 | Waiting on a sibling still open | The owner prepares in parallel, not idle |
 | No push and no reply for longer than a sweep | Ask the owner what blocks it |
@@ -192,7 +194,7 @@ Message a session or agent directly. A PR comment to a person still needs the
 go-ahead described below.
 
 A message that does not name the next step is a report, not a push. Write
-"merge the base into it, renumber the duplicate test, arm it". Do not write "#42 is
+"renumber the duplicate test, push, arm it". Do not write "#42 is
 red on the test-names check".
 
 ### "Parked" is not "converged"
@@ -287,7 +289,7 @@ are remembered:
 >    whether the base branch has it too. Tell the others what you found and what
 >    you are doing, and fix it if it is ours.
 > 4. For every PR, name its next step and its owner. Send that step when the
->    PR is green but unarmed, behind, unblocked by a merge, or idle since the
+>    PR is green but unarmed, conflicted, unblocked by a merge, or idle since the
 >    last sweep. Message the owner directly, never by a PR comment without a
 >    go-ahead. Ask the human any decision a PR waits on, now.
 > 5. Say which non-required legs are red, and what each of them covers.
