@@ -168,9 +168,9 @@ run was for. When the branch has moved since, the stale run starts. The
 concurrency group then cancels the fresh run on the current head, so the PR is
 left with no CI at all. Some runs refuse to re-run outright.
 
-Push instead, or merge the base branch in. A push produces a head the queue will
-not cancel. Merging the base does two jobs, because it also pulls in whatever
-landed while the branch sat there.
+Push instead. A push produces a head the queue will not cancel. Never merge the
+base branch in only to restart CI or to re-test against the latest base. Merge it
+only for a conflict, or for a base change the PR must adapt to.
 
 ## Every sweep moves every PR one step
 
@@ -182,7 +182,8 @@ make sure its owner knows.
 |---|---|
 | Red | Diagnose, then give the owner the cause and the fix |
 | Green, auto-merge off | The owner runs its review and arms it |
-| Behind the base, or conflicted | The owner merges the base in |
+| Conflicted | The owner merges the base in |
+| Behind the base, green, no conflict | Nothing: it merges as is |
 | Waiting on a sibling PR that has merged | The owner resumes now |
 | Waiting on a sibling still open | The owner prepares in parallel, not idle |
 | No push and no reply for longer than a sweep | Ask the owner what blocks it |
@@ -192,7 +193,7 @@ Message a session or agent directly. A PR comment to a person still needs the
 go-ahead described below.
 
 A message that does not name the next step is a report, not a push. Write
-"merge the base into it, renumber the duplicate test, arm it". Do not write "#42 is
+"rename the duplicate test, push, arm it". Do not write "#42 is
 red on the test-names check".
 
 ### "Parked" is not "converged"
