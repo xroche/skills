@@ -168,9 +168,10 @@ run was for. When the branch has moved since, the stale run starts. The
 concurrency group then cancels the fresh run on the current head, so the PR is
 left with no CI at all. Some runs refuse to re-run outright.
 
-Push instead. A push produces a head the queue will not cancel. Never merge the
-base branch in only to restart CI or to re-test against the latest base. Merge it
-only for a conflict, or for a base change the PR must adapt to.
+Merge the base branch in instead. It is the preferred way to restart a build,
+because it produces a head the queue will not cancel. Otherwise merge the base
+in only for a conflict, or for a base change the PR must adapt to. Never merge it
+in to re-test a green PR against the latest base.
 
 ## Every sweep moves every PR one step
 
