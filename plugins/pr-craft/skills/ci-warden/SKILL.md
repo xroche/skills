@@ -288,7 +288,7 @@ are remembered:
 >    whether the base branch has it too. Tell the others what you found and what
 >    you are doing, and fix it if it is ours.
 > 4. For every PR, name its next step and its owner. Send that step when the
->    PR is green but unarmed, behind, unblocked by a merge, or idle since the
+>    PR is green but unarmed, conflicted, unblocked by a merge, or idle since the
 >    last sweep. Message the owner directly, never by a PR comment without a
 >    go-ahead. Ask the human any decision a PR waits on, now.
 > 5. Say which non-required legs are red, and what each of them covers.
