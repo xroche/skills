@@ -266,8 +266,27 @@ ask owners to report it, and get a checkpoint before it compacts:
 - **Do not move work away from a peer because its context is large.** A clear
   keeps the session and its permissions, and a new owner starts from nothing.
 
-Treat the human as away when they have not written for about an hour. Apply
-the same thresholds to yourself.
+Treat the human as away when they have not written for about an hour.
+
+### Your own checkpoint is the state file
+
+You compact too, and nobody watches your context. So do not wait for a
+threshold. Make every sweep leave a checkpoint behind:
+
+- **Rewrite a CURRENT block at the top of the state file at every sweep.** It
+  holds each open PR with its owner and next step, the human's open questions,
+  the lanes, and the id of the scheduled wake. Append the event log
+  below it. A log alone is not a checkpoint, because the reader must replay it.
+- **The wake prompt tells you to read that block first.** The scheduler
+  re-sends the whole prompt at every wake, so a compaction cannot drop that
+  instruction. Your first sweep after a compaction then starts from the block.
+- **Measure yourself at every sweep, and write the number in the block.**
+  Past 85%, ask the human to clear you when they are around, and give the
+  resume line. When they are away, keep sweeping, because the block already
+  carries the work across the compaction.
+
+The scheduled wake ends with the session that armed it. So the block also says
+how to arm the wake again.
 
 ## Settle the authority boundary before the first sweep
 
@@ -314,7 +333,7 @@ runs. Back off exponentially while nothing moves:
   blocker clears, because nobody tells its owner to resume.
 
 Keep the current wait and each PR's head SHA, merge state and failing checks
-in a state file. A one-shot remembers nothing, and "moved" means "differs from the last
+in the state file's CURRENT block. A one-shot remembers nothing, and "moved" means "differs from the last
 sweep". A sweep is not a poll: it pushes owners rather than
 waiting on a check. Between sweeps, arm auto-merge and let the forge do the
 waiting.
@@ -324,6 +343,8 @@ are remembered:
 
 > Warden check. Be concise and do not re-explain context you hold.
 >
+> 0. Read the CURRENT block of the state file first, because your context may
+>    have been compacted since the last sweep.
 > 1. List open PRs with their head SHA, mergeable state, auto-merge status and
 >    failing checks, and the age of the oldest queued run. Compare with the
 >    state file.
@@ -343,8 +364,9 @@ are remembered:
 >    for a checkpoint. Past 85%, ask the human to clear that session, giving
 >    its resume line. If the human is away, the owner updates its checkpoint and
 >    keeps working.
-> 8. Schedule the next sweep with the backoff rules, and write the new wait and
->    each PR's state to the state file.
+> 8. Schedule the next sweep with the backoff rules.
+> 9. Rewrite the CURRENT block: the new wait, each PR's state, your own context
+>    size, and how to arm the wake again.
 
 Report one line per PR plus a summary line. If nothing changed, write the
 summary line alone. A warden who writes an essay per sweep
@@ -378,6 +400,8 @@ coverage for a platform or a sanitizer.
 - Correct wrong advice to everyone who received it, as soon as you know.
 - No outward-facing action without a go-ahead for that specific item.
 - One sweep at a time, backing off while nothing moves, never a polling loop.
+- Every sweep rewrites the state file's CURRENT block, and every wake reads it
+  first, so your own compaction loses nothing.
 - Get a checkpoint from a peer before its context fills, and never move its
   work away only because it is quiet or full.
 
