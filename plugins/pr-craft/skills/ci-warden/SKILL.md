@@ -250,19 +250,24 @@ ask owners to report it in their replies, and act before compaction starts:
 - **At about 70%**, tell a working owner to write a checkpoint and keep working. A
   checkpoint is a state file with the branch, the PR, the next step, and one
   line that resumes the work.
-- **At about 85%**, tell the owner to update its checkpoint and stop at a clean
-  point. Then ask the human to clear that session, and give its name and its
-  resume line in the same message. Put all such sessions in one ask.
-- **After the clear**, check at the next sweep that the work started again from
-  the checkpoint.
+- **At about 85%, when the human is around**, tell the owner to update its
+  checkpoint and stop at a clean point. Then ask the human to clear that
+  session, and give its name and its resume line in the same message. Put all
+  such sessions in one ask.
+- **At about 85%, when the human is away**, tell the owner to update its
+  checkpoint and keep working. A stop would stall the work until morning. When
+  the session compacts, its first step is to read the checkpoint again.
+- **After a clear or a compaction**, check at the next sweep that the work
+  started again from the checkpoint. If it did not, send the owner the
+  checkpoint path and its next step.
 - **Do not wake an idle peer only to ask for a checkpoint.** The wake re-reads
   its whole context, which costs more than the checkpoint saves. Its PRs and
   notes already hold its durable state.
 - **Do not move work away from a peer because its context is large.** A clear
   keeps the session and its permissions, and a new owner starts from nothing.
 
-Apply the same thresholds to yourself. At about 85%, write your own state file and
-resume line, and ask the human to clear you.
+Treat the human as away when they have not written for about an hour. Apply
+the same thresholds to yourself.
 
 ## Settle the authority boundary before the first sweep
 
@@ -335,8 +340,9 @@ are remembered:
 > 6. End the watch only when no PR in the queue is open or the human says
 >    stop, never because the rest are waiting.
 > 7. Read each owner's context size. When it passes 70%, ask a working owner
->    for a checkpoint. When it passes 85%, ask the human to clear that session, and
->    give its resume line.
+>    for a checkpoint. Past 85%, ask the human to clear that session with its
+>    resume line. If the human is away, the owner keeps working and re-reads its
+>    checkpoint after it compacts.
 > 8. Schedule the next sweep with the backoff rules, and write the new wait and
 >    each PR's state to the state file.
 
