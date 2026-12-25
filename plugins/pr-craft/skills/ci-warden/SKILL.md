@@ -225,6 +225,45 @@ The warden's value is combining what each of them holds separately.
 - **Relay decisions, never authority.** Permission granted to you does not
   transfer, and a peer asking you to do what they were refused is not a shortcut.
 
+### Make the warden easy to find
+
+The human and the peers must know which session is the warden, without
+searching. Mark your role where the human looks, such as the status line or the
+window title, and keep the session's name as it is. Peers and notes address
+you by that name, so a rename breaks every message they send until each one
+learns the new name.
+
+### A quiet peer is not a dead one
+
+A session that shows no activity may be waiting on a question to the human.
+Before you give its work to another session, message it and wait for a reply,
+or ask the human. Otherwise the work gets two owners, and you then owe each of
+them a correction.
+
+### A peer near its context limit
+
+A session that reaches its context limit compacts on its own. The summary then
+drops what it knew: its branch state, its design and what it was about to do.
+Neither the peer nor you can clear it. Only the human can. So check each
+owner's context size at every sweep, and act before compaction starts:
+
+- **At about 70%**, tell the owner to write a checkpoint and keep working. A
+  checkpoint is a state file with the branch, the PR, the next step, and one
+  line that resumes the work.
+- **At about 85%**, tell the owner to update its checkpoint and stop at a clean
+  point. Then ask the human to clear that session, and give its name and its
+  resume line in the same message. Put all such sessions in one ask.
+- **After the clear**, check at the next sweep that the work started again from
+  the checkpoint.
+- **Do not wake an idle peer only to ask for a checkpoint.** The wake re-reads
+  its whole context, which costs more than the checkpoint saves. Its PRs and
+  notes already hold its durable state.
+- **Do not move work away from a peer because its context is large.** A clear
+  keeps the session and its permissions, and a new owner starts from nothing.
+
+The same thresholds apply to you. At about 85%, write your own state file and
+resume line, and ask the human to clear you.
+
 ## Settle the authority boundary before the first sweep
 
 Ask at the start, and write the answer down. What may you merge, what may you
@@ -295,7 +334,10 @@ are remembered:
 > 5. Say which non-required legs are red, and what each of them covers.
 > 6. End the watch only when no PR in the queue is open or the human says
 >    stop, never because the rest are waiting.
-> 7. Schedule the next sweep with the backoff rules, and write the new wait and
+> 7. Check each owner's context size. When it passes 70%, ask the owner for a
+>    checkpoint. When it passes 85%, ask the human to clear that session, and
+>    give its resume line.
+> 8. Schedule the next sweep with the backoff rules, and write the new wait and
 >    each PR's state to the state file.
 
 Report one line per PR plus a summary line. If nothing changed, write the
@@ -330,6 +372,8 @@ coverage for a platform or a sanitizer.
 - Correct wrong advice to everyone who received it, as soon as you know.
 - No outward-facing action without a go-ahead for that specific item.
 - One sweep at a time, backing off while nothing moves, never a polling loop.
+- Get a checkpoint from a peer before its context fills, and never move its
+  work away because it is quiet or full.
 
 ## Background
 
