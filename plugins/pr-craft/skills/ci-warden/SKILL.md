@@ -243,13 +243,20 @@ them a correction.
 
 A session that reaches its context limit compacts on its own. The summary then
 drops what it knew: its branch state, its design and what it was about to do.
-Neither the peer nor you can clear it (restart it with an empty context). Only
-the human can. So read each owner's context size where your tools show it, or
-ask owners to report it, and get a checkpoint before it compacts:
+Without help, neither the peer nor you can clear it (restart it with an empty
+context). Only the human can. So read each owner's context size where your
+tools show it, or ask owners to report it, and get a checkpoint before it
+compacts:
 
 - **At about 70%**, tell a working owner to write a checkpoint and keep working. A
   checkpoint is a state file with the branch, the PR, the next step, and one
   line that resumes the work.
+- **When the auto-clear plugin is installed**, a session can clear itself, so
+  no human is needed. The plugin is installed when
+  `~/.claude/auto-clear/request-clear` exists. At about 85%, tell the owner to
+  use its `checkpoint-and-clear` skill at the next clean point. If the plugin
+  refuses, fall back to the two cases below. The plugin also warns the owner
+  by itself, so a quiet owner may already have cleared.
 - **At about 85%, when the human is around**, tell the owner to update its
   checkpoint and stop at a clean point. Then ask the human to clear that
   session, and give its name and its resume line in the same message. Put all
@@ -287,13 +294,32 @@ threshold. Make every sweep leave a checkpoint behind:
 - **Put the state file's path in a file your tool loads at start**, such as a
   memory index, as the owners do.
 - **Measure yourself at every sweep, and write the number in the block.**
-  Past 85%, ask the human to clear you when they are around, and give the
+  Past 85%, clear yourself with auto-clear when it is installed (see below).
+  Otherwise ask the human to clear you when they are around, and give the
   resume line. When they are away, keep sweeping, because the block already
   carries the work across the compaction.
 
 The scheduled wake ends with the session that armed it. So the block also says
 how to arm the wake again, and a dead session still needs the human to restart
 it.
+
+### Clearing yourself with auto-clear
+
+The auto-clear plugin lets you clear yourself between sweeps, with nobody at
+the keyboard. Use it past 85%, or when its own warning tells you to:
+
+1. Finish the sweep, and rewrite the CURRENT block.
+2. Stop every background task you started, such as a monitor loop. A task that
+   still runs at the end of the turn drops the request.
+3. Run `request-clear` as the last action of the turn, in a Bash call of its
+   own. Give it this resume line, with your state file's path:
+   "Resume the CI warden: read the CURRENT block of <state file path>, re-arm
+   the wake from it, then run the next sweep."
+4. After the resume, list your scheduled wakes. Arm the wake again from the
+   state file if it is gone, and cancel any copy so only one runs.
+
+If `request-clear` refuses, the session is not cleared. Note why in the block,
+and fall back to the human or to compaction as above.
 
 ## Settle the authority boundary before the first sweep
 
@@ -369,9 +395,10 @@ are remembered:
 > 6. End the watch only when no PR in the queue is open or the human says
 >    stop, never because the rest are waiting.
 > 7. Read each owner's context size. When it passes 70%, ask a working owner
->    for a checkpoint. Past 85%, ask the human to clear that session, giving
->    its resume line. If the human is away, the owner updates its checkpoint and
->    keeps working.
+>    for a checkpoint. Past 85%, tell an owner that has auto-clear to clear
+>    itself. Otherwise ask the human to clear that session, giving its resume
+>    line. If the human is away, the owner updates its checkpoint and keeps
+>    working. Past 85% yourself, clear yourself with auto-clear if you have it.
 > 8. Schedule the next sweep with the backoff rules.
 > 9. Rewrite the CURRENT block: the wait, each PR's state, your context size,
 >    how to re-arm.
@@ -412,6 +439,8 @@ coverage for a platform or a sanitizer.
   first, so a compaction keeps the queue state.
 - Get a checkpoint from a peer before its context fills, and never move its
   work away only because it is quiet or full.
+- With auto-clear installed, a full session clears itself instead of waiting
+  for the human. Stop your own background tasks before you request it.
 
 ## Background
 
