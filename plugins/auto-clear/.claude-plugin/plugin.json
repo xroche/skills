@@ -1,0 +1,8 @@
+{
+  "name": "auto-clear",
+  "description": "Let a long interactive session clear itself: at a context threshold the model writes a checkpoint, a hook types /clear into its own GNU screen or tmux terminal, and the fresh session resumes from the checkpoint with no human input.",
+  "version": "0.1.0",
+  "author": {"name": "Xavier Roche"},
+  "license": "MIT",
+  "homepage": "https://github.com/xroche/skills/tree/main/plugins/auto-clear"
+}

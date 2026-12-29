@@ -1,0 +1,96 @@
+#!/bin/bash
+# Ask for this session to be cleared and resumed from its checkpoint once the
+# current turn ends. The model runs it from its Bash tool, as its LAST action.
+# Usage: request-clear [--checkpoint FILE] "<one-line resume instruction>"
+#        request-clear --path    print this session's checkpoint path
+set -euo pipefail
+
+AC_ME=request-clear
+# shellcheck source-path=SCRIPTDIR source=lib.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib.sh"
+
+die() {
+    ac_log "refused pid=${pid:-?}: $*"
+    echo "request-clear: REFUSED: $*" >&2
+    exit 1
+}
+
+if [ "${1:-}" = --path ]; then
+    pid=$(ac_pid) || die "cannot find this session's claude process"
+    ac_checkpoint_of "$(ac_key "$pid")"
+    exit 0
+fi
+checkpoint=""
+if [ "${1:-}" = --checkpoint ]; then
+    checkpoint=${2:?--checkpoint needs a file}
+    shift 2
+fi
+resume=${1:-}
+[ $# -le 1 ] || die "give the resume instruction as one quoted argument"
+[ -n "$resume" ] || die 'give a one-line resume instruction, e.g. request-clear "Resume PR #123: run the review round"'
+[ "${#resume}" -le 400 ] || die "the resume line is over 400 characters; put the detail in the checkpoint"
+
+pid=$(ac_pid) || die "cannot find this session's claude process"
+[ -r "$AC_SESSIONS/$pid.json" ] || die "no session registry entry for pid $pid"
+[ "$(ac_reg_field "$pid" kind)" = interactive ] || die "session $pid is not interactive, so nothing can type /clear into it"
+term=$(ac_terminal "$pid") || die "session $pid is not inside GNU screen or tmux, or its window or pane cannot be proven; write the checkpoint and ask the user to type /clear"
+# Screen's hardcopy has no dim attribute, so a prompt suggestion reads as a draft and every clear would give up.
+if [ "${term%% *}" = screen ] && ! why=$(ac_suggestions_off "$pid"); then
+    die "GNU screen cannot tell a prompt suggestion from a draft, and $why. Ask the user to add this line to $(ac_shell_path "$AC_CLAUDE/settings.json"): \"promptSuggestionEnabled\": false"
+fi
+
+key=$(ac_key "$pid")
+sid=$(ac_reg_field "$pid" sessionId)
+[ -n "$checkpoint" ] || checkpoint=$(ac_checkpoint_of "$key")
+[ -s "$checkpoint" ] || die "checkpoint $checkpoint is missing or empty; write it first"
+age=$(($(ac_now) - $(stat -c %Y "$checkpoint")))
+[ "$age" -le "$AC_CHECKPOINT_AGE" ] || die "checkpoint $checkpoint is ${age}s old; refresh it first"
+
+pct=$(bash "$AC_BIN/context-pct.sh" "$sid" 2>/dev/null || true)
+[ -n "$pct" ] || die "cannot read the context size of session $sid from its transcript; ask the user to type /clear"
+[ "$pct" -ge "$AC_MIN_PCT" ] || die "context is only at $pct%, below $AC_MIN_PCT%; keep working"
+
+ac_lock "$key"
+req=$(ac_req "$key")
+state=$([ ! -r "$req" ] || ac_get "$req" state)
+# A fire.sh that died, or an arm that never fired, must not block forever.
+case $state in
+fired)
+    fk=$(ac_get "$req" fire_key)
+    [ -z "$fk" ] || [ "$(ac_key "${fk%%-*}")" != "$fk" ] || die "a clear is already fired for this session"
+    ac_log "stale fired request pid=$pid: its fire.sh is gone"
+    ;;
+armed)
+    at=$(ac_get "$req" armed_at)
+    [ $(($(ac_now) - ${at:-0})) -gt "$AC_FIRE_TTL" ] || die "a clear is already armed for this session"
+    ac_log "stale armed request pid=$pid"
+    ;;
+confirmed)
+    at=$(ac_get "$req" confirmed_at)
+    [ $(($(ac_now) - ${at:-0})) -gt "$AC_CONFIRM_TTL" ] || die "a clear is already confirmed for this session"
+    ac_log "expired confirmed request pid=$pid"
+    ;;
+esac
+
+# Loop guard, keyed so it spans the session ids that /clear creates.
+hist="$AC_DIR/req/$key.history"
+now=$(ac_now)
+if [ -r "$hist" ]; then
+    last=$(tail -n 1 "$hist")
+    [ $((now - last)) -ge "$AC_MIN_GAP" ] || die "this session was auto-cleared $((now - last))s ago; ask the user instead"
+    recent=$(awk -v t=$((now - AC_MAX_WINDOW)) '$1 >= t' "$hist" | wc -l)
+    [ "$recent" -lt "$AC_MAX_CLEARS" ] || die "$recent auto-clears in the last ${AC_MAX_WINDOW}s; ask the user instead"
+fi
+
+# "requested" until the PostToolUse hook sees the token in this call's output,
+# which proves the main thread ran it: the Bash environment cannot tell.
+# The file keeps only a hash, so reading it cannot confirm the request.
+token=$(od -An -N8 -tx8 /dev/urandom | tr -d ' ')
+rm -f "$req"
+ac_set "$req" "$(jq -nc --arg pid "$pid" --arg sid "$sid" --arg key "$key" \
+    --arg cp "$checkpoint" --arg resume "$resume" --argjson t "$now" --argjson pct "$pct" \
+    --arg th "$(ac_hash "$token")" \
+    '{pid: ($pid|tonumber), key: $key, session_id: $sid, checkpoint: $cp,
+      resume: $resume, pct: $pct, token_hash: $th, state: "requested", requested_at: $t}')"
+ac_log "requested pid=$pid key=$key pct=$pct checkpoint=$checkpoint"
+echo "request-clear: recorded (token=$token). It counts only as its own Bash call, with nothing else in the command: bash $(ac_shell_path "$AC_LINK") \"<resume line>\". End your turn now with a one-line reply. Once the session is idle, /clear is typed into it and it resumes from $checkpoint."

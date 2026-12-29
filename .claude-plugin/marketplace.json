@@ -24,6 +24,11 @@
       "name": "compact-text",
       "source": "./plugins/compact-text",
       "description": "Halve a long RFC, report or wiki page without dropping a fact its readers act on. Hard word budgets, then agents charged to find lost instructions and inverted rules."
+    },
+    {
+      "name": "auto-clear",
+      "source": "./plugins/auto-clear",
+      "description": "Let a long session clear its own context and carry on: it writes a checkpoint, a hook types /clear into its GNU screen or tmux terminal, and the fresh session resumes from the checkpoint."
     }
   ]
 }

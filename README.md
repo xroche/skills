@@ -1,6 +1,6 @@
 # skills
 
-Claude Code skills I use and am willing to stand behind. Four plugins.
+Claude Code skills I use and am willing to stand behind. Five plugins.
 
 ```
 /plugin marketplace add xroche/skills
@@ -8,6 +8,7 @@ Claude Code skills I use and am willing to stand behind. Four plugins.
 /plugin install pr-craft@xroche-skills
 /plugin install what-could-go-wrong@xroche-skills
 /plugin install compact-text@xroche-skills
+/plugin install auto-clear@xroche-skills
 ```
 
 ## adversarial-review
@@ -108,6 +109,16 @@ default half, without losing a fact its readers act on.
 /compact-text docs/rfc-0012.md
 ```
 
+## auto-clear
+
+For the session that fills its context halfway through a long job.
+
+At a context threshold, the model writes a checkpoint and asks for a clear.
+A hook then types `/clear` into the session's own GNU screen or tmux terminal,
+and the fresh session resumes from the checkpoint. No one has to type. Read
+[its README](plugins/auto-clear/README.md) before you install it, because it
+types keys into your terminal.
+
 ## Why the reviews are adversarial
 
 Generic charters return generic findings. "Review this diff for bugs" surfaces
@@ -150,7 +161,7 @@ script. Per-agent
 model choice is used to double the hardest invariant and to run the prose pass on
 something cheap; both degrade gracefully without it. Some passes shell out to
 `gh`. `what-could-go-wrong` downloads TLA+ and a JRE on first use, into a cache
-under your home directory.
+under your home directory. `auto-clear` needs Linux, `jq`, and GNU screen or tmux.
 
 ## Author and licence
 
