@@ -8,14 +8,24 @@ checkpoint file and runs `request-clear`. After the turn ends, a hook types
 `/clear` into the session's own terminal. The fresh session then starts a new
 turn by itself, with the checkpoint in its context.
 
+The same path can also rename the session. The model runs
+`request-rename NAME`, and after the turn ends a hook types `/rename NAME`.
+Peers address a session by its name, so a long-lived role such as a CI warden
+can keep one stable name across restarts.
+
 ## You are opting in to keystroke injection
 
 This plugin types keys into your terminal. Read this before you install it.
 
-- **What is typed:** `/clear`, and only into an input box that the plugin
-  reads as empty. Then Enter, but only after the plugin reads exactly `/clear`
-  in the box. If the box does not read `/clear`, the plugin sends 6 Backspaces,
-  and only when the box ends with `/clear`. Nothing else.
+- **What is typed:** one of exactly two commands, `/clear` or
+  `/rename NAME`. NAME must match `^[a-z0-9][a-z0-9-]{0,39}$`, so it holds no
+  blank, slash or quote. `request-rename` refuses any other name, and the
+  injector refuses it again. The plugin types the command only into an input
+  box that it reads as empty. Then Enter, but only after the plugin reads
+  exactly that command in the box. Otherwise it removes the command with one
+  Backspace per character, and only when the box ends with the command.
+  Nothing else. No other command can be requested, because a command such as
+  `/permissions` or `/model` could get around the auto-mode classifier.
 - **Your draft is safe:** the plugin never erases what you typed. If the box
   holds a draft, the plugin types nothing. It looks again every 12 seconds, up
   to 10 times. Then it stops, and the model is told to ask you to type
@@ -33,21 +43,22 @@ This plugin types keys into your terminal. Read this before you install it.
   title to the session's own terminal, then sends the keys to the window with
   that title. So a renumbered window still gets the keys. Afterwards the title
   is the name of the window's program, for example `claude`.
-- **When:** only after the model ran `request-clear` in the main session and
-  its turn ended. No background task may be running, and the session must be
+- **When:** only after the model ran `request-clear` or `request-rename` in
+  the main session and its turn ended. No background task may be running, and the session must be
   idle for 3 seconds. It checks again just before each key. It stops if the session id
   changed, for example because you typed `/clear` yourself.
-- **Cancel:** the `request-clear` call must stay the last tool call of the
+- **Cancel (clear only):** the `request-clear` call must stay the last tool call of the
   main session, alone in its message. The session must not go on after it. The
   plugin reads this from the transcript when the turn ends, just before it
   types `/clear`, and just before Enter. A prompt you type, a task
   notification, a later tool call, or a reply after another `Stop` hook blocks
   all cancel the clear. So does a new turn after the session was idle. If
   `/clear` is in the box, the plugin removes it and sends no Enter. The model
-  is told to update the checkpoint and ask again.
+  is told to update the checkpoint and ask again. A rename loses no context,
+  so the session may go on after `request-rename`.
 - **Expiry:** a request that waits more than 15 minutes is dropped. A
   checkpoint older than 15 minutes when the turn ends also drops the request.
-- **Background tasks:** if a task still runs when the turn ends, the plugin
+- **Background tasks (clear only):** if a task still runs when the turn ends, the plugin
   drops the request. The model is told to wait for the tasks or stop them,
   then ask again. When a `Stop` hook already blocked this turn, the plugin
   tells you instead, so the turn can end. The plugin reads the tasks from the input of the `Stop`
@@ -80,10 +91,11 @@ Then let the model run `request-clear` without a prompt. Add this rule to
 `permissions.allow` in `~/.claude/settings.json`:
 
 ```json
-"Bash(bash ~/.claude/auto-clear/request-clear:*)"
+"Bash(bash ~/.claude/auto-clear/request-clear:*)",
+"Bash(bash ~/.claude/auto-clear/request-rename:*)"
 ```
 
-That path is a link that the plugin keeps up to date, so the rule survives
+Each path is a link that the plugin keeps up to date, so the rule survives
 plugin updates. If you set `CLAUDE_CONFIG_DIR` or `AUTOCLEAR_DIR`, change the
 path to match. The model also writes its checkpoint under
 `~/.claude/auto-clear/checkpoints/`, so allow `Write` there if it asks.
@@ -127,6 +139,17 @@ plugin drops a request that a subagent or a background run makes. A request
 run inside a longer command, such as `cd x && bash ...`, is never confirmed.
 When the turn ends, the plugin drops it and tells the model to run it alone.
 
+`request-rename NAME` refuses when:
+
+- NAME does not match `^[a-z0-9][a-z0-9-]{0,39}$`, or there is not exactly one argument
+- the session already has that name
+- another live session has that name in its registry entry
+- the session is not interactive, or not in screen or tmux
+- a clear or a rename is already pending.
+
+The rename succeeds when the session's registry entry shows the new name. The
+name stays after a `/clear`.
+
 ## Configuration
 
 Set these in the `env` block of your settings. They reach the hooks and the
@@ -144,7 +167,7 @@ Bash tool.
 | `AUTOCLEAR_CHECKPOINT_AGE` | 900 | Oldest checkpoint accepted, in seconds |
 | `AUTOCLEAR_IDLE_STABLE` | 3 | Seconds of idle before the keys |
 | `AUTOCLEAR_IDLE_TIMEOUT` | 600 | Seconds to wait for idle before giving up |
-| `AUTOCLEAR_CLEAR_TIMEOUT` | 60 | Seconds to wait for `/clear` to start a new session |
+| `AUTOCLEAR_CLEAR_TIMEOUT` | 60 | Seconds to wait for `/clear` to start a new session, or for `/rename` to change the name |
 | `AUTOCLEAR_FIRE_TTL` | 300 | Seconds after which a typed `/clear` no longer resumes |
 | `AUTOCLEAR_CONFIRM_TTL` | 900 | Seconds a request may wait for the turn to end |
 | `AUTOCLEAR_DRAFT_TRIES` | 10 | Looks at a draft in the box before giving up |
@@ -175,7 +198,7 @@ The plugin uses this number when its token count matches the transcript.
 
 - An open permission dialog receives the keys. The plugin waits for idle, but
   it cannot see a dialog. It sends Enter only when the input box reads
-  `/clear`.
+  exactly the command.
 - Vim mode or custom keybindings can stop the plugin from working, for
   example when Backspace or Enter does something else. It then fails safe:
   it sends no Enter on a box that does not read `/clear`.

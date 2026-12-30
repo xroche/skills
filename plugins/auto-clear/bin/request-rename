@@ -1,0 +1,47 @@
+#!/bin/bash
+# Ask for this session to be renamed once the current turn ends: /rename NAME is
+# typed into its terminal. The model runs it from its Bash tool, as its LAST action.
+# Usage: request-rename NAME    (NAME: lowercase letters, digits and dashes, at most 40)
+set -euo pipefail
+
+AC_ME=request-rename
+# shellcheck source-path=SCRIPTDIR source=lib.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib.sh"
+
+die() {
+    ac_log "refused pid=${pid:-?}: $*"
+    echo "request-rename: REFUSED: $*" >&2
+    exit 1
+}
+
+[ $# -eq 1 ] || die "give exactly one argument, the new name"
+name=$1
+ac_valid_name "$name" || die "the name must match $AC_NAME_RE"
+
+pid=$(ac_pid) || die "cannot find this session's claude process"
+[ -r "$AC_SESSIONS/$pid.json" ] || die "no session registry entry for pid $pid"
+[ "$(ac_reg_field "$pid" kind)" = interactive ] || die "session $pid is not interactive, so nothing can type /rename into it"
+[ "$(ac_reg_field "$pid" name)" != "$name" ] || die "this session is already named $name"
+if owner=$(ac_name_owner "$name" "$pid"); then
+    die "the live session $owner is already named $name"
+fi
+term=$(ac_terminal "$pid") || die "session $pid is not inside GNU screen or tmux, or its window or pane cannot be proven; keep the current name"
+if [ "${term%% *}" = screen ] && ! why=$(ac_suggestions_off "$pid"); then
+    die "GNU screen cannot tell a prompt suggestion from a draft, and $why. Ask the user to add this line to $(ac_shell_path "$AC_CLAUDE/settings.json"): \"promptSuggestionEnabled\": false"
+fi
+
+key=$(ac_key "$pid")
+sid=$(ac_reg_field "$pid" sessionId)
+ac_lock "$key"
+req=$(ac_req "$key")
+! why=$(ac_request_pending "$req") || die "$why"
+
+# Confirmed by the PostToolUse hook, as for request-clear.
+token=$(od -An -N8 -tx8 /dev/urandom | tr -d ' ')
+rm -f "$req"
+ac_set "$req" "$(jq -nc --arg pid "$pid" --arg sid "$sid" --arg key "$key" --arg name "$name" \
+    --argjson t "$(ac_now)" --arg th "$(ac_hash "$token")" \
+    '{action: "rename", name: $name, pid: ($pid|tonumber), key: $key, session_id: $sid,
+      token_hash: $th, state: "requested", requested_at: $t}')"
+ac_log "rename requested pid=$pid key=$key name=$name"
+echo "request-rename: recorded (token=$token). It counts only as its own Bash call, with nothing else in the command: bash $(ac_shell_path "$AC_RENAME_LINK") $name. End your turn now with a one-line reply. Once the session is idle, /rename $name is typed into it."

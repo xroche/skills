@@ -52,25 +52,7 @@ pct=$(bash "$AC_BIN/context-pct.sh" "$sid" 2>/dev/null || true)
 
 ac_lock "$key"
 req=$(ac_req "$key")
-state=$([ ! -r "$req" ] || ac_get "$req" state)
-# A fire.sh that died, or an arm that never fired, must not block forever.
-case $state in
-fired)
-    fk=$(ac_get "$req" fire_key)
-    [ -z "$fk" ] || [ "$(ac_key "${fk%%-*}")" != "$fk" ] || die "a clear is already fired for this session"
-    ac_log "stale fired request pid=$pid: its fire.sh is gone"
-    ;;
-armed)
-    at=$(ac_get "$req" armed_at)
-    [ $(($(ac_now) - ${at:-0})) -gt "$AC_FIRE_TTL" ] || die "a clear is already armed for this session"
-    ac_log "stale armed request pid=$pid"
-    ;;
-confirmed)
-    at=$(ac_get "$req" confirmed_at)
-    [ $(($(ac_now) - ${at:-0})) -gt "$AC_CONFIRM_TTL" ] || die "a clear is already confirmed for this session"
-    ac_log "expired confirmed request pid=$pid"
-    ;;
-esac
+! why=$(ac_request_pending "$req") || die "$why"
 
 # Loop guard, keyed so it spans the session ids that /clear creates.
 hist="$AC_DIR/req/$key.history"

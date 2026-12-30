@@ -1,6 +1,6 @@
 #!/bin/bash
 # The auto-clear hook, dispatched on hook_event_name:
-#   PostToolUse   nudge the model past a threshold; confirm a request-clear call
+#   PostToolUse   nudge the model past a threshold; confirm a request-clear or request-rename call
 #   Stop          arm a confirmed request and start fire.sh in the background
 #   SessionStart  (source "clear", async rewake) resume from the checkpoint
 # It never fails the tool call or the turn: errors are logged and swallowed.
@@ -26,12 +26,20 @@ say_model() {
 }
 say_user() { jq -nc --arg m "$1" '{systemMessage: $m}'; }
 
-# Is $1 a call of request-clear by one of its own paths, as the first word after bash?
+# The script that made the request: request-clear or request-rename.
+what() {
+    local a
+    a=$(ac_get "$req" action)
+    echo "request-${a:-clear}"
+}
+
+# Is $1 a call of request-clear or request-rename by one of its own paths, as the first word after bash?
 # Return 2 for such a call with another command or --path in it: a second command could print a token.
 is_request_cmd() {
     local c=$1 p f r paths=()
     c=${c#"${c%%[![:space:]]*}"}
-    for p in "$AC_LINK" "$AC_BIN/request-clear" ${CLAUDE_PLUGIN_ROOT:+"$CLAUDE_PLUGIN_ROOT/bin/request-clear"}; do
+    for p in "$AC_LINK" "$AC_RENAME_LINK" "$AC_BIN/request-clear" "$AC_BIN/request-rename" \
+        ${CLAUDE_PLUGIN_ROOT:+"$CLAUDE_PLUGIN_ROOT/bin/request-clear" "$CLAUDE_PLUGIN_ROOT/bin/request-rename"}; do
         paths+=("$p" "$(ac_shell_path "$p")")
     done
     for p in "${paths[@]}"; do
@@ -47,7 +55,7 @@ is_request_cmd() {
     return 1
 }
 
-# Print "fg" for a foreground Bash run of request-clear whose stdout holds the token hashed as $1,
+# Print "fg" for a foreground Bash run of a request script whose stdout holds the token hashed as $1,
 # "bg" if backgrounded, "mixed" if the command held more than the call.
 ran_request() {
     local t r=0 hit=""
@@ -67,9 +75,16 @@ ran_request() {
 
 # What the model is told once after a failed or cancelled clear (the request is in $req.last).
 failed_note() {
-    local rc
+    local rc name
     rc=$(ac_get "$req.last" rc)
-    if [ "$rc" = 8 ]; then
+    name=$(ac_get "$req.last" name)
+    if [ "$(ac_get "$req.last" action)" = rename ]; then
+        if [ "$rc" = 8 ]; then
+            echo "auto-clear typed nothing: the user has a draft in the input box. The session keeps its name. Ask the user to type /rename $name."
+        else
+            echo "auto-clear could not rename this session to $name (injector exit $rc, see $AC_DIR/auto-clear.log). The session keeps its name: say so."
+        fi
+    elif [ "$rc" = 8 ]; then
         echo "auto-clear typed nothing: the user has a draft in the input box. Ask the user to type /clear."
     elif [ "$rc" = 7 ]; then
         echo "auto-clear cancelled the clear: the session went on after request-clear (new input, another tool call, or a reply), so the checkpoint misses it. Nothing was submitted. Finish that, update the checkpoint, then run request-clear again as your last action."
@@ -81,7 +96,7 @@ failed_note() {
 }
 
 post_tool_use() {
-    local state token level pct prev msg cp ran at
+    local state token level pct prev msg cp ran at w
     if [ -r "$req" ]; then
         ac_lock "$key" || return 1
         state=$(ac_get "$req" state)
@@ -89,19 +104,20 @@ post_tool_use() {
         ran=""
         [ "$state" != requested ] || [ -z "$token" ] || ran=$(ran_request "$token")
         if [ -n "$ran" ]; then
+            w=$(what)
             # A subagent's hook carries the parent's session id, but an agent_id too.
             if [ -n "$agent" ]; then
                 rm -f "$req"
                 ac_log "dropped request from subagent $agent pid=$pid"
-                say_model "request-clear was cancelled: only the main session may ask for a clear. Report back to your caller instead."
+                say_model "$w was cancelled: only the main session may ask for it. Report back to your caller instead."
             elif [ "$ran" = mixed ]; then
                 rm -f "$req"
                 ac_log "dropped request run with another command pid=$pid"
-                say_model "request-clear was cancelled: run it alone, as bash <path> \"<resume line>\", with no ; & | \$( or backtick in the command."
+                say_model "$w was cancelled: run it alone, as bash <path> <argument>, with no ; & | \$( or backtick in the command."
             elif [ "$ran" = bg ]; then
                 rm -f "$req"
                 ac_log "dropped backgrounded request pid=$pid"
-                say_model "request-clear was cancelled: run it in the foreground, as the last action of your turn."
+                say_model "$w was cancelled: run it in the foreground, as the last action of your turn."
             elif [ -z "$(q .tool_use_id)" ]; then
                 ac_set "$req" '{"no_tool_id": true}'
                 ac_log "no tool_use_id in PostToolUse pid=$pid: not confirmed"
@@ -154,6 +170,14 @@ post_tool_use() {
     say_model "$msg"
 }
 
+# Arm the confirmed request and start fire.sh, detached.
+arm() {
+    ac_set "$req" "$(jq -nc --argjson t "$(ac_now)" --arg tp "$(q .transcript_path)" '{state: "armed", armed_at: $t, transcript: $tp}')"
+    ac_log "armed pid=$pid sid=$sid"
+    setsid nohup bash "$AC_BIN/fire.sh" "$pid" "$key" "$(ac_get "$req" token_hash)" \
+        >>"$AC_DIR/auto-clear.log" 2>&1 </dev/null &
+}
+
 # Block the stop once, telling the model $1.
 block() { jq -nc --arg r "$1" '{decision: "block", reason: $r}'; }
 
@@ -168,9 +192,13 @@ stop() {
         block "$(failed_note)"
         return 0
     fi
-    # Run in a compound command, request-clear prints its token but is never confirmed.
+    # Run in a compound command, a request script prints its token but is never confirmed.
     if [ "$state" = requested ]; then
-        line=$(ac_get "$req" resume | sed 's/[\\"$`]/\\&/g')
+        if [ "$(ac_get "$req" action)" = rename ]; then
+            line="$(ac_shell_path "$AC_RENAME_LINK") $(ac_get "$req" name)"
+        else
+            line="$(ac_shell_path "$AC_LINK") \"$(ac_get "$req" resume | sed 's/[\\"$`]/\\&/g')\""
+        fi
         why=$(ac_get "$req" no_tool_id)
         rm -f "$req"
         ac_log "unconfirmed request at stop pid=$pid"
@@ -178,7 +206,7 @@ stop() {
             block "auto-clear: this Claude Code version does not report tool ids, so auto-clear cannot confirm requests. Ask the user to type /clear."
             return 0
         fi
-        block "auto-clear: request-clear was not confirmed, so nothing will be cleared. Run it on its own, as one Bash call: bash $(ac_shell_path "$AC_LINK") \"$line\""
+        block "auto-clear: the request was not confirmed, so nothing will be typed. Run it on its own, as one Bash call: bash $line"
         return 0
     fi
     [ "$state" = confirmed ] || return 0
@@ -187,6 +215,12 @@ stop() {
         rm -f "$req"
         return 0
     }
+    # A rename loses no context, so the session may go on: only the arm is needed.
+    if [ "$(ac_get "$req" action)" = rename ]; then
+        arm
+        say_user "auto-clear: /rename $(ac_get "$req" name) will be typed into this terminal in a few seconds. Do not type."
+        return 0
+    fi
     if ! why=$(ac_request_holds "$(q .transcript_path)" "$(ac_get "$req" tool_use_id)"); then
         rm -f "$req"
         ac_log "request no longer ends the session pid=$pid ($why)"
@@ -221,10 +255,7 @@ stop() {
         block "auto-clear dropped the request: the checkpoint $cp is too old or gone. Update it, then run request-clear again as your last action."
         return 0
     fi
-    ac_set "$req" "$(jq -nc --argjson t "$(ac_now)" --arg tp "$(q .transcript_path)" '{state: "armed", armed_at: $t, transcript: $tp}')"
-    ac_log "armed pid=$pid sid=$sid"
-    setsid nohup bash "$AC_BIN/fire.sh" "$pid" "$key" "$(ac_get "$req" token_hash)" \
-        >>"$AC_DIR/auto-clear.log" 2>&1 </dev/null &
+    arm
     say_user "auto-clear: /clear will be typed into this terminal in a few seconds, then the session resumes from its checkpoint. Do not type."
 }
 
@@ -234,6 +265,8 @@ session_start() {
     [ "$(q .source)" = clear ] || return 0
     [ -r "$req" ] || return 0
     ac_lock "$key" || return 0
+    # A pending rename is not for this hook: its injector sees the new sessionId and gives up.
+    [ "$(ac_get "$req" action)" != rename ] || return 0
     state=$(ac_get "$req" state)
     # The mark is touched just before our Enter; a draft may have delayed it well past fired_at.
     sent=$(stat -c %Y "$req.sent" 2>/dev/null || echo 0)

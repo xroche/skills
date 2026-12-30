@@ -1,7 +1,7 @@
 #!/bin/bash
 # Type /clear into the GNU screen window or tmux pane that holds a Claude Code
-# session, then optionally paste a continuation prompt.
-# Usage: inject.sh [--mark FILE] [--key KEY] [--tool-use ID --transcript FILE] <claude-pid> <expected-sessionId> [text | file]
+# session, then optionally paste a continuation prompt. With --rename NAME, type /rename NAME instead.
+# Usage: inject.sh [--mark FILE] [--key KEY] [--tool-use ID --transcript FILE] [--rename NAME] <claude-pid> <expected-sessionId> [text | file]
 # --mark FILE is touched just before the Enter that runs /clear.
 # --key KEY is the pid and start time (ac_key) the process must still have.
 # --tool-use ID arms it: the clear is cancelled once that call no longer ends the session in --transcript,
@@ -9,7 +9,7 @@
 # It types only into a provably empty input box, and removes its own /clear when it cannot press Enter.
 # Exit: 0 ok, 2 usage or no provable terminal or the terminal changed,
 # 3 session moved (pid reused or gone, or sessionId changed) before /clear was
-# sent, 4 never idle, 5 /clear did not take, 6 the continuation did not start a turn,
+# sent, 4 never idle, 5 /clear did not take (for a rename: the name did not change), 6 the continuation did not start a turn,
 # 7 cancelled: the session went on after the request, 8 the user kept a draft in the input box,
 # 9 GNU screen with prompt suggestions not turned off.
 set -euo pipefail
@@ -22,12 +22,18 @@ mark=""
 key=""
 tool_use=""
 log=""
+name=""
+rename=false
 while :; do
     case ${1:-} in
     --mark) mark=${2:?--mark needs a file} ;;
     --key) key=${2:?--key needs a key} ;;
     --tool-use) tool_use=${2:?--tool-use needs an id} ;;
     --transcript) log=${2-} ;;
+    --rename)
+        rename=true
+        name=${2-}
+        ;;
     *) break ;;
     esac
     shift 2
@@ -54,6 +60,14 @@ die() {
 }
 field() { jq -r --arg k "$1" '.[$k] // empty' "$sess" 2>/dev/null || true; }
 
+# Only two commands can be typed: /clear, or /rename with a checked name.
+cmd=/clear
+if $rename; then
+    [[ $name =~ $AC_NAME_RE ]] || die 2 "refused name ${name:0:60}: it must match $AC_NAME_RE"
+    [ -z "$text" ] || die 2 "a rename takes no continuation"
+    cmd="/rename $name"
+fi
+
 [ -n "$key" ] || key=$(ac_key "$pid")
 term=$(ac_terminal "$pid" || true)
 # The socket path may hold spaces; the kind and the pane or window cannot.
@@ -65,8 +79,12 @@ target=${target% *}
 if [ "$kind" = tmux ]; then
     keys() { tmux -S "$target" send-keys -t "$sub" "$@"; }
     send_enter() { keys Enter; }
-    send_clear() { keys -l /clear; }
-    send_untype() { keys BSpace BSpace BSpace BSpace BSpace BSpace; }
+    send_cmd() { keys -l "$cmd"; }
+    send_untype() {
+        local bs=()
+        for ((i = 0; i < ${#cmd}; i++)); do bs+=(BSpace); done
+        keys "${bs[@]}"
+    }
     # Dim text in an empty box is a hint or a suggested prompt, not a draft: drop it unless $2 is "raw".
     snap() {
         local dim=$'s/\033\\[(2|2;[0-9;]*|[0-9;]*;2)m[^\033]*//g; '
@@ -99,8 +117,12 @@ else
         title "$old"
     }
     send_enter() { scr stuff $'\r'; }
-    send_clear() { scr stuff /clear; }
-    send_untype() { scr stuff $'\177\177\177\177\177\177'; }
+    send_cmd() { scr stuff "$cmd"; }
+    send_untype() {
+        local del=""
+        for ((i = 0; i < ${#cmd}; i++)); do del+=$'\177'; done
+        scr stuff "$del"
+    }
     snap() {
         scr hardcopy "$1"
         for _ in 1 2 3 4; do
@@ -210,7 +232,7 @@ box() {
     return "$rc"
 }
 
-# Print "empty", "clear", "ours" (text ending in /clear), "draft" or "unknown" (no box seen); $1 as for box.
+# Print "empty", "cmd" (exactly $cmd), "ours" (text ending in $cmd), "draft" or "unknown" (no box seen); $1 as for box.
 box_state() {
     local t
     t=$(box "${1:-}") || {
@@ -220,8 +242,8 @@ box_state() {
     t=${t%.}
     case $t in
     "") echo empty ;;
-    /clear) echo clear ;;
-    */clear) echo ours ;;
+    "$cmd") echo cmd ;;
+    *"$cmd") echo ours ;;
     *) echo draft ;;
     esac
 }
@@ -232,7 +254,7 @@ settled_state() {
     box_state "${1:-}"
 }
 
-# Remove the /clear we typed: six Backspaces, only while the box ends with /clear.
+# Remove the command we typed: one Backspace per character, only while the box ends with it.
 untype() {
     local s
     typed=false
@@ -240,13 +262,16 @@ untype() {
     [ "$(ac_terminal "$pid" || true)" = "$term" ] || return 0
     for _ in 1 2 3; do
         s=$(settled_state)
-        [ "$s" = clear ] || [ "$s" = ours ] || return 0
-        ac_log "pid=$pid: removing the /clear we typed"
+        [ "$s" = cmd ] || [ "$s" = ours ] || return 0
+        ac_log "pid=$pid: removing the $cmd we typed"
         send_untype
     done
 }
 
-ac_log "start pid=$pid $kind $target $sub sid=$expect"
+# A rename succeeds when the registry name moves to NAME after our Enter.
+since0=$(field nameSince)
+renamed() { [ "$(field name)" = "$name" ] && { [ -z "$since0" ] || [ "$(field nameSince)" != "$since0" ]; }; }
+ac_log "start pid=$pid $kind $target $sub sid=$expect cmd=$cmd"
 tries=0
 drafts=0
 while :; do
@@ -272,14 +297,14 @@ while :; do
     ready "$expect" || continue
     same_target
     typed=true
-    send_clear
+    send_cmd
     # A dropped batch leaves the box as it was: never press Enter on it. Dim text counts here.
     st=$(settled_state raw)
-    if [ "$st" != clear ]; then
+    if [ "$st" != cmd ]; then
         tries=$((tries + 1))
-        ac_log "pid=$pid: the input box does not read /clear (try $tries)"
+        ac_log "pid=$pid: the input box does not read $cmd (try $tries)"
         untype
-        [ "$tries" -lt 5 ] || die 5 "the input box never read /clear; no Enter sent"
+        [ "$tries" -lt 5 ] || die 5 "the input box never read $cmd; no Enter sent"
         # A message that dropped the keys makes the next look fail, and that look backs off.
         continue
     fi
@@ -292,7 +317,29 @@ while :; do
     send_enter
     break
 done
-ac_log "sent /clear pid=$pid"
+ac_log "sent $cmd pid=$pid"
+
+if $rename; then
+    t=0
+    next=$(($(ac_now) + backoff))
+    while ! renamed; do
+        t=$((t + 1))
+        [ "$t" -le $((clear_timeout * 2)) ] || die 5 "the registry name did not become $name"
+        # A dropped Enter leaves the command in the box: press it again.
+        if [ "$(ac_now)" -ge "$next" ] && [ "$(field status)" = idle ]; then
+            next=$(($(ac_now) + backoff))
+            if [ "$(settled_state raw)" = cmd ] && ! renamed; then
+                same_session "$expect"
+                same_target
+                ac_log "pid=$pid: $cmd still in the box; Enter again"
+                send_enter
+            fi
+        fi
+        sleep 0.5
+    done
+    ac_log "renamed pid=$pid to $name"
+    exit 0
+fi
 
 t=0
 next=$(($(ac_now) + backoff))
@@ -305,7 +352,7 @@ while [ "$(field sessionId)" = "$expect" ]; do
     # A dropped Enter leaves /clear in the box: press it again.
     if [ "$(ac_now)" -ge "$next" ] && [ "$(field status)" = idle ] && holds; then
         next=$(($(ac_now) + backoff))
-        if [ "$(settled_state raw)" = clear ]; then
+        if [ "$(settled_state raw)" = cmd ]; then
             # A new sessionId here means the first Enter worked: leave the loop.
             [ "$(field sessionId)" = "$expect" ] || continue
             same_session "$expect"

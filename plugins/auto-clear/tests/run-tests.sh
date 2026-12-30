@@ -77,6 +77,10 @@ enter() {
         # The async SessionStart hook can finish before the injector sees the new sessionId.
         [ -z "${STUB_SESSIONSTART:-}" ] || jq -nc --arg s "$STUB_NEWSID" '{hook_event_name: "SessionStart", source: "clear", session_id: $s}' |
             CLAUDE_PID=$STUB_PID bash "$STUB_SESSIONSTART" >/dev/null 2>"$STUB_LINE.resumed"
+    elif [[ $(line) == "/rename "* ]] && [ -z "${STUB_NORENAME:-}" ]; then
+        # /rename NAME, as Claude Code 2.1.358 runs it: no prompt, the registry name moves.
+        setf name "$(line | cut -c9-)"
+        setf nameSince "$(date +%s%N)"
     else
         line >>"$STUB_LINE.submitted"
         echo >>"$STUB_LINE.submitted"
@@ -1050,6 +1054,108 @@ check "tmux needs no settings for suggestions" '[[ $out == *recorded* ]]'
 reg "$tpid" T2 idle
 out=$(RC_PID=$tpid STUB_SOCK=$T/other.sock rc "x") || true
 check "request-clear refuses a dead tmux pane" '[[ $out == *"not inside GNU screen or tmux"* ]]'
+
+# /rename: only a name that matches the allowlist is ever typed, by the request script or the injector.
+setline ""
+export STUB_PID=$tpid
+reg "$tpid" R1 idle
+tkey=$(lib ac_key "$tpid")
+treq=$T/state/req/$tkey.json
+rr() { CLAUDE_PID=$tpid bash "$B/request-rename" "$@" 2>&1; }
+thook() { CLAUDE_PID=$tpid bash "$B/hook.sh"; }
+tstate() { jq -r .state "$treq" 2>/dev/null || echo none; }
+rm -f "$treq" "$treq.last"
+check "the nudge creates the stable request-rename link" '[ "$(readlink "$T/state/request-rename")" = "$B/request-rename" ]'
+for bad in /permissions /clear "a b" a/b Upper -lead "" "$(printf 'a%.0s' $(seq 1 41))" "x;y" 'x$(id)' $'x\ny'; do
+    : >"$STUB_LOG"
+    inject --rename "$bad" "$tpid" R1
+    check "injector refuses the name '${bad:0:12}': exit 2, no key" '[ "$code" = 2 ] && [ -z "$(keys)" ]'
+    out=$(rr "$bad") || true
+    check "request-rename refuses the name '${bad:0:12}'" '[[ $out == *REFUSED* ]] && [ "$(tstate)" = none ]'
+done
+out=$(rr) || true
+check "request-rename refuses no argument" '[[ $out == *"exactly one argument"* ]]'
+out=$(rr /model x) || true
+check "request-rename refuses a command with an argument" '[[ $out == *"exactly one argument"* ]] && [ "$(tstate)" = none ]'
+check "a 40-character name is allowed" 'lib ac_valid_name "$(printf "a%.0s" $(seq 1 40))"'
+inject --rename warden-x "$tpid" R1 "go on"
+check "injector refuses a continuation after a rename" '[ "$code" = 2 ]'
+
+: >"$STUB_LOG"
+inject --rename warden-x "$tpid" R1
+check "tmux rename: /rename typed, one Enter, registry name moved" '[ "$code" = 0 ] && [ "$(jq -r .name "$T/sess/$tpid.json")" = warden-x ] && grep -q -- "send-keys -t %3 -l /rename warden-x$" "$STUB_LOG" && [ "$(grep -c " Enter$" "$STUB_LOG")" = 1 ]'
+jq -c '.nameSince = "5"' "$T/sess/$tpid.json" >"$T/r.json" && mv "$T/r.json" "$T/sess/$tpid.json"
+STUB_NORENAME=1 AUTOCLEAR_CLEAR_TIMEOUT=1 inject --rename warden-x "$tpid" R1
+check "the same name with an unchanged nameSince is no success: exit 5" '[ "$code" = 5 ]'
+STUB_NORENAME=1 AUTOCLEAR_CLEAR_TIMEOUT=1 inject --rename warden-y "$tpid" R1
+check "a rename that does not take: exit 5, name kept" '[ "$code" = 5 ] && [ "$(jq -r .name "$T/sess/$tpid.json")" = warden-x ]'
+setline ""
+: >"$STUB_LOG"
+STUB_DIMTAIL=" hint" inject --rename warden-y "$tpid" R1
+check "tmux: text after our /rename: no Enter, our 16 characters removed" '[ "$code" = 5 ] && ! grep -q " Enter$" "$STUB_LOG" && [ "$(cat "$STUB_LINE")" = "" ] && grep -q "send-keys -t %3$(printf " BSpace%.0s" $(seq 1 16))\$" "$STUB_LOG"'
+setline "hello" 2
+: >"$STUB_LOG"
+AUTOCLEAR_DRAFT_TRIES=1 inject --rename warden-y "$tpid" R1
+check "rename with a draft: exit 8, no key, draft kept" '[ "$code" = 8 ] && [ -z "$(keys)" ] && [ "$(cat "$STUB_LINE")" = hello ]'
+setline ""
+reg "$pid" RS idle
+: >"$STUB_LOG"
+STUB_PID=$pid inject --rename warden-s "$pid" RS
+check "screen rename: /rename then Enter, registry name moved" '[ "$code" = 0 ] && [ "$(keys)" = "screen@claude stuff /rename warden-s
+screen@claude stuff $CR" ] && [ "$(jq -r .name "$T/sess/$pid.json")" = warden-s ]'
+
+# request-rename: a name another live session holds is refused; a dead or reused one is not.
+reg "$tpid" R1 idle
+jq -c '.name = "warden-x"' "$T/sess/$tpid.json" >"$T/r.json" && mv "$T/r.json" "$T/sess/$tpid.json"
+out=$(rr warden-x) || true
+check "request-rename refuses the session's own name" '[[ $out == *"already named"* ]] && [ "$(tstate)" = none ]'
+nk=$(lib ac_key "$nos")
+jq -nc --arg s "${nk#*-}" '{kind: "interactive", sessionId: "N1", status: "idle", name: "taken-x", procStart: $s}' >"$T/sess/$nos.json"
+out=$(rr taken-x) || true
+check "request-rename refuses a name a live session holds" '[[ $out == *"live session $nos is already named taken-x"* ]] && [ "$(tstate)" = none ]'
+jq -nc '{kind: "interactive", sessionId: "N1", status: "idle", name: "taken-x", procStart: "1"}' >"$T/sess/$nos.json"
+out=$(rr taken-x) || true
+rm -f "$treq"
+check "a name held by a reused pid is free" '[[ $out == *recorded* ]]'
+jq -nc '{kind: "interactive", sessionId: "N2", name: "dead-x", procStart: "1"}' >"$T/sess/999999999.json"
+out=$(rr dead-x) || true
+rm -f "$treq" "$T/sess/999999999.json" "$T/sess/$nos.json"
+check "a name held by a dead session is free" '[[ $out == *recorded* ]]'
+jq -nc --argjson t "$(date +%s)" '{state: "confirmed", confirmed_at: $t}' >"$treq"
+out=$(rr warden-z) || true
+check "a pending clear blocks a rename" '[[ $out == *"already confirmed"* ]]'
+rm -f "$treq"
+
+# The rename flow: confirm, then Stop arms it even when the request no longer ends the turn.
+rpath=$(printf %q "$T/state/request-rename")
+out=$(rr warden-z)
+check "request-rename prints the command to run alone" '[[ $out == *"recorded (token="*"bash $rpath warden-z"* ]]'
+o2=$(PTU_CMD="bash $rpath warden-z" ptu R1 sub1 "$out" | thook)
+check "a subagent's rename is dropped" '[ "$(tstate)" = none ] && [[ $o2 == *"request-rename was cancelled"* ]]'
+out=$(rr warden-z)
+PTU_CMD="bash $rpath warden-z" ptu R1 "" "$out" | thook >/dev/null
+check "rename request confirmed" '[ "$(tstate)" = confirmed ] && [ "$(jq -r .action "$treq")" = rename ]'
+: >"$STUB_LOG"
+o2=$(stopj R1 "$T/none.jsonl" | thook)
+check "Stop arms a rename and tells the user" '[[ $(jq -r .systemMessage <<<"$o2") == *"/rename warden-z"* ]]'
+wait_for '[ "$(jq -r .name "$T/sess/$tpid.json")" = warden-z ] && [ -e "$treq.last" ] && [ ! -e "$treq" ]' || true
+check "fire.sh renames and closes the request" '[ "$(jq -r .name "$T/sess/$tpid.json")" = warden-z ] && [ "$(jq -r .state "$treq.last")" = done ] && [ ! -e "$treq" ]'
+check "the rename typed no /clear" '! grep -q -- "-l /clear" "$STUB_LOG"'
+out=$(rr warden-q)
+PTU_CMD="cd /tmp && bash $rpath warden-q" ptu R1 "" "$out" | thook >/dev/null
+o2=$(stopj R1 | thook)
+check "an unconfirmed rename is dropped at Stop, with the command to run alone" '[ "$(tstate)" = none ] && [[ $(jq -r .reason <<<"$o2") == *"not confirmed"*"bash $rpath warden-q" ]]'
+jq -nc '{action: "rename", name: "n1", state: "fired", fired_at: 1}' >"$treq"
+touch "$treq.sent"
+set +e
+err=$(jq -nc '{hook_event_name: "SessionStart", source: "clear", session_id: "R2"}' | thook 2>&1 >/dev/null)
+code=$?
+set -e
+check "a /clear by hand during a rename resumes nothing and leaves the rename" '[ "$code" = 0 ] && [ -z "$err" ] && [ "$(tstate)" = fired ]'
+rm -f "$treq.sent"
+jq -nc '{action: "rename", name: "n1", state: "failed", rc: 5}' >"$treq"
+out=$(ptu R1 "" "" | thook)
+check "a failed rename is reported once, with the name kept" '[[ $out == *"could not rename this session to n1"* ]] && [ "$(tstate)" = none ]'
 
 echo "$n checks, $fails failure(s)"
 [ "$fails" -eq 0 ]
