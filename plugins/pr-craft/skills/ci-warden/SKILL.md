@@ -227,10 +227,20 @@ The warden's value is combining what each of them holds separately.
 
 ### Make the warden easy to find
 
-The human and the peers must know which session is the warden, without
-searching. Mark your role where the human looks, such as the status line or the
-window title, and keep the session's name as it is. Peers address you by that
-name, so a rename breaks their messages until they learn the new one.
+The human and the peers must find the warden without searching, also after a
+restart gives every session a new pid. So the warden's session name starts
+with its role: `warden-<repo>-<pid>`, for example `warden-httraqt-874861`.
+
+- To start a warden, launch it with `CLAUDE_ROLE=warden claude`. The launcher
+  then names the session `warden-<repo>-<pid>`.
+- When a running session becomes the warden, ask the human to type
+  `/rename warden-<repo>-<pid>`, with the pid from `/whoami`. A session cannot
+  rename itself.
+- After a rename, run `session-role.sh set warden` again, because roles are
+  keyed by name. Then send the new name to the owner of every open PR, because
+  a message to the old name no longer reaches you.
+- To find the wardens, look for names that start with `warden-` in
+  `ListAgents`, or run `session-role.sh list`.
 
 ### A quiet peer is not a dead one
 
