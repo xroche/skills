@@ -1,6 +1,6 @@
 #!/bin/bash
-# Ask for this session to be renamed once the current turn ends: /rename NAME is
-# typed into its terminal. The model runs it from its Bash tool, as its LAST action.
+# Ask to rename this session. After the turn ends, /rename NAME is typed into
+# its terminal. The model runs it from its Bash tool, as its LAST action.
 # Usage: request-rename NAME    (NAME: lowercase letters, digits and dashes, at most 40)
 set -euo pipefail
 
@@ -22,7 +22,7 @@ pid=$(ac_pid) || die "cannot find this session's claude process"
 [ -r "$AC_SESSIONS/$pid.json" ] || die "no session registry entry for pid $pid"
 [ "$(ac_reg_field "$pid" kind)" = interactive ] || die "session $pid is not interactive, so nothing can type /rename into it"
 [ "$(ac_reg_field "$pid" name)" != "$name" ] || die "this session is already named $name"
-if owner=$(ac_name_owner "$name" "$pid"); then
+if owner=$(ac_name_owner "$name"); then
     die "the live session $owner is already named $name"
 fi
 term=$(ac_terminal "$pid") || die "session $pid is not inside GNU screen or tmux, or its window or pane cannot be proven; keep the current name"

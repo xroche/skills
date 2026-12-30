@@ -73,7 +73,7 @@ ran_request() {
     if [ "$r" = 2 ]; then echo mixed; else echo fg; fi
 }
 
-# What the model is told once after a failed or cancelled clear (the request is in $req.last).
+# What the model is told once after a failed or cancelled request (the request is in $req.last).
 failed_note() {
     local rc name
     rc=$(ac_get "$req.last" rc)
@@ -182,11 +182,11 @@ arm() {
 block() { jq -nc --arg r "$1" '{decision: "block", reason: $r}'; }
 
 stop() {
-    local n at cp age state why line
+    local n at cp age state why line w
     [ -r "$req" ] || return 0
     ac_lock "$key" || return 1
     state=$(ac_get "$req" state)
-    # A turn without a tool call still hears about a failed or cancelled clear.
+    # A turn without a tool call still hears about a failed or cancelled request.
     if [ "$state" = failed ] && [ -z "$agent" ]; then
         mv -f "$req" "$req.last"
         block "$(failed_note)"
@@ -215,7 +215,16 @@ stop() {
         rm -f "$req"
         return 0
     }
-    # A rename loses no context, so the session may go on: only the arm is needed.
+    at=$(ac_get "$req" confirmed_at)
+    if [ $(($(ac_now) - ${at:-0})) -gt "$AC_CONFIRM_TTL" ]; then
+        w="Update the checkpoint, then run request-clear"
+        [ "$(ac_get "$req" action)" != rename ] || w="Run request-rename"
+        rm -f "$req"
+        ac_log "expired confirmed request pid=$pid"
+        block "auto-clear dropped the request: it waited too long. $w again as your last action."
+        return 0
+    fi
+    # A rename loses no context, so arm it even if the session went on.
     if [ "$(ac_get "$req" action)" = rename ]; then
         arm
         say_user "auto-clear: /rename $(ac_get "$req" name) will be typed into this terminal in a few seconds. Do not type."
@@ -225,13 +234,6 @@ stop() {
         rm -f "$req"
         ac_log "request no longer ends the session pid=$pid ($why)"
         block "auto-clear cancelled the clear: request-clear must be your last action, alone in its message, with no new input after it ($why). Update the checkpoint, then run request-clear again."
-        return 0
-    fi
-    at=$(ac_get "$req" confirmed_at)
-    if [ $(($(ac_now) - ${at:-0})) -gt "$AC_CONFIRM_TTL" ]; then
-        rm -f "$req"
-        ac_log "expired confirmed request pid=$pid"
-        block "auto-clear dropped the request: it waited too long. Update the checkpoint, then run request-clear again as your last action."
         return 0
     fi
     # A background task's result would land in the cleared context.
@@ -265,9 +267,12 @@ session_start() {
     [ "$(q .source)" = clear ] || return 0
     [ -r "$req" ] || return 0
     ac_lock "$key" || return 0
-    # A pending rename is not for this hook: its injector sees the new sessionId and gives up.
-    [ "$(ac_get "$req" action)" != rename ] || return 0
     state=$(ac_get "$req" state)
+    # A /clear never resumes a rename. Drop one not yet fired, because it waits on the old sessionId.
+    if [ "$(ac_get "$req" action)" = rename ]; then
+        case $state in confirmed | armed | requested) rm -f "$req" ;; esac
+        return 0
+    fi
     # The mark is touched just before our Enter; a draft may have delayed it well past fired_at.
     sent=$(stat -c %Y "$req.sent" 2>/dev/null || echo 0)
     cp=$(ac_get "$req" checkpoint)

@@ -6,9 +6,9 @@
 # --key KEY is the pid and start time (ac_key) the process must still have.
 # --tool-use ID arms it: the clear is cancelled once that call no longer ends the session in --transcript,
 # or when the session turns busy after it was seen idle.
-# It types only into a provably empty input box, and removes its own /clear when it cannot press Enter.
+# It types only into a provably empty input box, and removes its own command when it cannot press Enter.
 # Exit: 0 ok, 2 usage or no provable terminal or the terminal changed,
-# 3 session moved (pid reused or gone, or sessionId changed) before /clear was
+# 3 session moved (pid reused or gone, or sessionId changed) before the command was
 # sent, 4 never idle, 5 /clear did not take (for a rename: the name did not change), 6 the continuation did not start a turn,
 # 7 cancelled: the session went on after the request, 8 the user kept a draft in the input box,
 # 9 GNU screen with prompt suggestions not turned off.
@@ -63,7 +63,7 @@ field() { jq -r --arg k "$1" '.[$k] // empty' "$sess" 2>/dev/null || true; }
 # Only two commands can be typed: /clear, or /rename with a checked name.
 cmd=/clear
 if $rename; then
-    [[ $name =~ $AC_NAME_RE ]] || die 2 "refused name ${name:0:60}: it must match $AC_NAME_RE"
+    ac_valid_name "$name" || die 2 "refused name ${name:0:60}: it must match $AC_NAME_RE"
     [ -z "$text" ] || die 2 "a rename takes no continuation"
     cmd="/rename $name"
 fi
@@ -107,6 +107,7 @@ else
     old=$(tr '\0' '\n' <"/proc/$sub/cmdline" 2>/dev/null | head -n 1 || true)
     old=${old##*/}
     old=${old#-}
+    old=$(printf '%s' "$old" | LC_ALL=C tr -d '\000-\037\177')
     title() { printf '\033k%s\033\134' "$1" >"$tty"; }
     # Screen reads the terminal and its command socket in no set order, hence the sleeps.
     scr() {
@@ -232,7 +233,7 @@ box() {
     return "$rc"
 }
 
-# Print "empty", "cmd" (exactly $cmd), "ours" (text ending in $cmd), "draft" or "unknown" (no box seen); $1 as for box.
+# Print "empty", "exact" (exactly $cmd), "ours" (text ending in $cmd), "draft" or "unknown" (no box seen); $1 as for box.
 box_state() {
     local t
     t=$(box "${1:-}") || {
@@ -242,7 +243,7 @@ box_state() {
     t=${t%.}
     case $t in
     "") echo empty ;;
-    "$cmd") echo cmd ;;
+    "$cmd") echo exact ;;
     *"$cmd") echo ours ;;
     *) echo draft ;;
     esac
@@ -262,7 +263,7 @@ untype() {
     [ "$(ac_terminal "$pid" || true)" = "$term" ] || return 0
     for _ in 1 2 3; do
         s=$(settled_state)
-        [ "$s" = cmd ] || [ "$s" = ours ] || return 0
+        [ "$s" = exact ] || [ "$s" = ours ] || return 0
         ac_log "pid=$pid: removing the $cmd we typed"
         send_untype
     done
@@ -300,7 +301,7 @@ while :; do
     send_cmd
     # A dropped batch leaves the box as it was: never press Enter on it. Dim text counts here.
     st=$(settled_state raw)
-    if [ "$st" != cmd ]; then
+    if [ "$st" != exact ]; then
         tries=$((tries + 1))
         ac_log "pid=$pid: the input box does not read $cmd (try $tries)"
         untype
@@ -325,10 +326,15 @@ if $rename; then
     while ! renamed; do
         t=$((t + 1))
         [ "$t" -le $((clear_timeout * 2)) ] || die 5 "the registry name did not become $name"
+        # Once the box has left our command, any later text there is the user's.
+        if $typed; then
+            st=$(settled_state raw)
+            [ "$st" = exact ] || [ "$st" = unknown ] || typed=false
+        fi
         # A dropped Enter leaves the command in the box: press it again.
-        if [ "$(ac_now)" -ge "$next" ] && [ "$(field status)" = idle ]; then
+        if $typed && [ "$(ac_now)" -ge "$next" ] && [ "$(field status)" = idle ]; then
             next=$(($(ac_now) + backoff))
-            if [ "$(settled_state raw)" = cmd ] && ! renamed; then
+            if [ "$(settled_state raw)" = exact ] && ! renamed; then
                 same_session "$expect"
                 same_target
                 ac_log "pid=$pid: $cmd still in the box; Enter again"
@@ -352,7 +358,7 @@ while [ "$(field sessionId)" = "$expect" ]; do
     # A dropped Enter leaves /clear in the box: press it again.
     if [ "$(ac_now)" -ge "$next" ] && [ "$(field status)" = idle ] && holds; then
         next=$(($(ac_now) + backoff))
-        if [ "$(settled_state raw)" = cmd ]; then
+        if [ "$(settled_state raw)" = exact ]; then
             # A new sessionId here means the first Enter worked: leave the loop.
             [ "$(field sessionId)" = "$expect" ] || continue
             same_session "$expect"

@@ -51,7 +51,7 @@ typed() {
     l=$(line)
     c=$(cur)
     [ -n "${STUB_NOECHO:-}" ] || put "${l:0:c}$1${l:c}" $((c + ${#1}))
-    [ "$1" = /clear ] || return 0
+    case $1 in /clear | "/rename "*) ;; *) return 0 ;; esac
     [ -z "${STUB_FLIP_ON_TYPE:-}" ] || setf sessionId "$STUB_FLIP_ON_TYPE"
     [ -z "${STUB_RENUMBER_ON_TYPE:-}" ] || echo "$STUB_RENUMBER_ON_TYPE" >"$STUB_WINFILE"
     [ -z "${STUB_DIE_ON_TYPE:-}" ] || touch "$STUB_WINFILE.dead"
@@ -78,14 +78,15 @@ enter() {
         [ -z "${STUB_SESSIONSTART:-}" ] || jq -nc --arg s "$STUB_NEWSID" '{hook_event_name: "SessionStart", source: "clear", session_id: $s}' |
             CLAUDE_PID=$STUB_PID bash "$STUB_SESSIONSTART" >/dev/null 2>"$STUB_LINE.resumed"
     elif [[ $(line) == "/rename "* ]] && [ -z "${STUB_NORENAME:-}" ]; then
-        # /rename NAME, as Claude Code 2.1.358 runs it: no prompt, the registry name moves.
-        setf name "$(line | cut -c9-)"
+        # As in Claude Code 2.1.358, /rename asks nothing and moves the registry name (STUB_RENAME_TO: to another one).
+        setf name "${STUB_RENAME_TO:-$(line | cut -c9-)}"
         setf nameSince "$(date +%s%N)"
     else
         line >>"$STUB_LINE.submitted"
         echo >>"$STUB_LINE.submitted"
     fi
-    put "" 0
+    # Text the user puts in the box after our Enter.
+    put "${STUB_AFTER_ENTER:-}" "${#STUB_AFTER_ENTER}"
 }
 # The input box as Claude Code draws it: continuation lines start with two blanks.
 # Screen's hardcopy keeps only each character's low byte and pads lines with blanks.
@@ -1055,7 +1056,7 @@ reg "$tpid" T2 idle
 out=$(RC_PID=$tpid STUB_SOCK=$T/other.sock rc "x") || true
 check "request-clear refuses a dead tmux pane" '[[ $out == *"not inside GNU screen or tmux"* ]]'
 
-# /rename: only a name that matches the allowlist is ever typed, by the request script or the injector.
+# Only an allowlisted name is ever typed, checked by request-rename and again by the injector.
 setline ""
 export STUB_PID=$tpid
 reg "$tpid" R1 idle
@@ -1071,7 +1072,7 @@ for bad in /permissions /clear "a b" a/b Upper -lead "" "$(printf 'a%.0s' $(seq 
     inject --rename "$bad" "$tpid" R1
     check "injector refuses the name '${bad:0:12}': exit 2, no key" '[ "$code" = 2 ] && [ -z "$(keys)" ]'
     out=$(rr "$bad") || true
-    check "request-rename refuses the name '${bad:0:12}'" '[[ $out == *REFUSED* ]] && [ "$(tstate)" = none ]'
+    check "request-rename refuses the name '${bad:0:12}'" '[[ $out == *"must match"* ]] && [ "$(tstate)" = none ]'
 done
 out=$(rr) || true
 check "request-rename refuses no argument" '[[ $out == *"exactly one argument"* ]]'
@@ -1104,7 +1105,7 @@ STUB_PID=$pid inject --rename warden-s "$pid" RS
 check "screen rename: /rename then Enter, registry name moved" '[ "$code" = 0 ] && [ "$(keys)" = "screen@claude stuff /rename warden-s
 screen@claude stuff $CR" ] && [ "$(jq -r .name "$T/sess/$pid.json")" = warden-s ]'
 
-# request-rename: a name another live session holds is refused; a dead or reused one is not.
+# Only a live session can hold a name.
 reg "$tpid" R1 idle
 jq -c '.name = "warden-x"' "$T/sess/$tpid.json" >"$T/r.json" && mv "$T/r.json" "$T/sess/$tpid.json"
 out=$(rr warden-x) || true
@@ -1156,6 +1157,78 @@ rm -f "$treq.sent"
 jq -nc '{action: "rename", name: "n1", state: "failed", rc: 5}' >"$treq"
 out=$(ptu R1 "" "" | thook)
 check "a failed rename is reported once, with the name kept" '[[ $out == *"could not rename this session to n1"* ]] && [ "$(tstate)" = none ]'
+
+jq -nc '{action: "rename", name: "n1", state: "failed", rc: 8}' >"$treq"
+out=$(ptu R1 "" "" | thook)
+check "a rename blocked by a draft asks the user to type it" '[[ $out == *"type /rename n1"* ]]'
+
+# Other locales let [a-z] match letters such as é.
+if locale -a 2>/dev/null | grep -qix 'fr_FR.utf8'; then
+    : >"$STUB_LOG"
+    LC_ALL=fr_FR.UTF-8 inject --rename café "$tpid" R1
+    check "under fr_FR.UTF-8 the injector refuses café: exit 2, no key" '[ "$code" = 2 ] && [ -z "$(keys)" ]'
+    out=$(LC_ALL=fr_FR.UTF-8 rr café) || true
+    check "under fr_FR.UTF-8 request-rename refuses café" '[[ $out == *"must match"* ]] && [ "$(tstate)" = none ]'
+else
+    echo "skip locale checks: no fr_FR.utf8 locale"
+fi
+check "nocasematch in the caller does not let ABC through" '! (shopt -s nocasematch && lib ac_valid_name ABC)'
+
+# A registry entry without procStart counts while its pid lives.
+jq -nc '{kind: "interactive", sessionId: "N1", status: "idle", name: "old-x"}' >"$T/sess/$nos.json"
+out=$(rr old-x) || true
+rm -f "$T/sess/$nos.json"
+check "a live session without procStart still holds its name" '[[ $out == *"live session $nos is already named old-x"* ]]'
+
+# The registry must show NAME itself, not any new name.
+reg "$tpid" R1 idle
+STUB_RENAME_TO=other AUTOCLEAR_CLEAR_TIMEOUT=1 inject --rename warden-n "$tpid" R1
+check "a rename to another name is no success: exit 5" '[ "$code" = 5 ] && [ "$(jq -r .name "$T/sess/$tpid.json")" = other ]'
+# Once the box leaves our command, the text in it is the user's.
+reg "$tpid" R1 idle
+setline ""
+: >"$STUB_LOG"
+STUB_NORENAME=1 STUB_AFTER_ENTER="why /rename warden-n" AUTOCLEAR_CLEAR_TIMEOUT=2 AUTOCLEAR_SCREEN_BACKOFF=0 inject --rename warden-n "$tpid" R1
+check "user text after the Enter: exit 5, no Backspace, no second Enter" '[ "$code" = 5 ] && [ "$(cat "$STUB_LINE")" = "why /rename warden-n" ] && ! grep -q BSpace "$STUB_LOG" && [ "$(grep -c " Enter$" "$STUB_LOG")" = 1 ]'
+setline ""
+: >"$STUB_LOG"
+touch "$STUB_LINE.dropenter"
+inject --rename warden-d "$tpid" R1
+check "a dropped Enter on a rename: Enter again, renamed" '[ "$code" = 0 ] && [ "$(grep -c " Enter$" "$STUB_LOG")" = 2 ] && [ "$(jq -r .name "$T/sess/$tpid.json")" = warden-d ]'
+setline ""
+reg "$pid" RS idle
+: >"$STUB_LOG"
+STUB_PID=$pid STUB_PREPEND_ON_TYPE=abc AUTOCLEAR_DRAFT_TRIES=1 inject --rename warden-s "$pid" RS
+check "screen: text before our /rename: 16 Backspaces remove only ours" '[ "$(cat "$STUB_LINE")" = abc ] && keys | grep -q "stuff $(printf "\177%.0s" $(seq 1 16))\$" && ! keys | grep -q "stuff $CR\$"'
+setline ""
+
+# An expired rename is not armed, and a hand-typed /clear drops a pending one.
+reg "$tpid" R1 idle
+out=$(rr warden-e)
+PTU_CMD="bash $rpath warden-e" ptu R1 "" "$out" | thook >/dev/null
+jq -c '.confirmed_at -= 1000' "$treq" >"$treq.t" && mv -f "$treq.t" "$treq"
+o2=$(stopj R1 "$T/none.jsonl" | thook)
+check "an expired rename is dropped at Stop, not armed" '[ "$(tstate)" = none ] && [[ $(jq -r .reason <<<"$o2") == *"Run request-rename again"* ]]'
+out=$(rr warden-e)
+PTU_CMD="bash $rpath warden-e" ptu R1 "" "$out" | thook >/dev/null
+jq -nc '{hook_event_name: "SessionStart", source: "clear", session_id: "R9"}' | thook >/dev/null 2>&1 || true
+check "a /clear by hand drops a confirmed rename" '[ "$(tstate)" = none ]'
+
+# fire.sh: a failed rename is recorded as failed, and no rename counts in the clear loop guard.
+rm -f "$T/state/req/$tkey.history"
+out=$(rr warden-f)
+PTU_CMD="bash $rpath warden-f" ptu R1 "" "$out" | thook >/dev/null
+setline "draft"
+AUTOCLEAR_DRAFT_TRIES=1 thook <<<"$(stopj R1 "$T/none.jsonl")" >/dev/null
+wait_for '[ "$(tstate)" = failed ]' || true
+check "a rename that meets a draft ends failed with exit 8" '[ "$(tstate)" = failed ] && [ "$(jq -r .rc "$treq")" = 8 ] && [ "$(cat "$STUB_LINE")" = draft ]'
+setline ""
+rm -f "$treq"
+out=$(rr warden-g)
+PTU_CMD="bash $rpath warden-g" ptu R1 "" "$out" | thook >/dev/null
+stopj R1 "$T/none.jsonl" | thook >/dev/null
+wait_for '[ "$(jq -r .name "$T/sess/$tpid.json")" = warden-g ] && [ -e "$treq.last" ] && [ ! -e "$treq" ]' || true
+check "a successful rename adds nothing to the clear loop guard" '[ "$(jq -r .name "$T/sess/$tpid.json")" = warden-g ] && [ ! -e "$T/state/req/$tkey.history" ]'
 
 echo "$n checks, $fails failure(s)"
 [ "$fails" -eq 0 ]

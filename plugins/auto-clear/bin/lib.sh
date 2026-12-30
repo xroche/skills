@@ -13,7 +13,7 @@ AC_BIN=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # Stable paths to request-clear and request-rename, so a permission rule survives plugin updates.
 AC_LINK=$AC_DIR/request-clear
 AC_RENAME_LINK=$AC_DIR/request-rename
-# The only names /rename may type: no blank, slash or quote can reach the keys.
+# Only these names can follow /rename, so no blank, slash or quote reaches the keys.
 AC_NAME_RE='^[a-z0-9][a-z0-9-]{0,39}$'
 
 # The auto-compact window, not the model's context size: hooks report 1M where
@@ -229,15 +229,20 @@ ac_refresh_link() {
     done
 }
 
-ac_valid_name() { [[ $1 =~ $AC_NAME_RE ]]; }
+# In C collation only, because other locales let [a-z] match letters such as é.
+ac_valid_name() (
+    LC_ALL=C
+    shopt -u nocasematch
+    [[ $1 =~ $AC_NAME_RE ]]
+)
 
-# Print the pid of a live session other than $2 whose registry name is $1, or fail.
+# Print the pid of a live session whose registry name is $1, or fail.
 ac_name_owner() {
     local f p st
     for f in "$AC_SESSIONS"/*.json; do
         p=${f##*/}
         p=${p%.json}
-        if [ "$p" = "$2" ] || [ "$(ac_get "$f" name)" != "$1" ]; then continue; fi
+        [ "$(ac_get "$f" name)" = "$1" ] || continue
         # A registry file can outlive its session, and its pid can be reused.
         st=$(ac_get "$f" procStart)
         if [ -n "$st" ]; then

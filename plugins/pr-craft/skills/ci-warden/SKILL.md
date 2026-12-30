@@ -234,8 +234,8 @@ pid, so a restarted warden keeps the same address.
 - At warden start, rename yourself with the auto-clear plugin. Run
   `bash ~/.claude/auto-clear/request-rename warden-<repo>` as the last action
   of a turn, alone in its Bash call. When the turn ends, the plugin types
-  `/rename warden-<repo>` into your terminal. Then set your role with
-  `session-role.sh set warden`.
+  `/rename warden-<repo>` into your terminal. In your next turn, check the
+  name with `/whoami`, then run `session-role.sh set warden`.
 - If `request-rename` is missing or refuses, keep your current name and tell
   the human why. The file is missing when the plugin is not installed. The
   plugin refuses outside GNU screen and tmux.
