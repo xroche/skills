@@ -10,8 +10,11 @@ AC_PROJECTS=${AUTOCLEAR_PROJECTS:-$AC_CLAUDE/projects}
 # Opt-in: a status line script may cache its JSON here (see README).
 AC_CONTEXT=${AUTOCLEAR_CONTEXT:-$AC_DIR/context}
 AC_BIN=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
-# Stable path to request-clear, so a permission rule survives plugin updates.
+# Stable paths to request-clear and request-rename, so a permission rule survives plugin updates.
 AC_LINK=$AC_DIR/request-clear
+AC_RENAME_LINK=$AC_DIR/request-rename
+# Only these names can follow /rename, so no blank, slash or quote reaches the keys.
+AC_NAME_RE='^[a-z0-9][a-z0-9-]{0,39}$'
 
 # The auto-compact window, not the model's context size: hooks report 1M where
 # the status line percentage is computed against about 400k.
@@ -216,11 +219,76 @@ ac_screen_window() {
     printf 'screen %s %s\n' "$1" "$2"
 }
 
-# Point the stable request-clear path at this copy of the plugin.
+# Point the stable request paths at this copy of the plugin.
 ac_refresh_link() {
-    [ "$(readlink "$AC_LINK" 2>/dev/null)" != "$AC_BIN/request-clear" ] || return 0
-    mkdir -p "$AC_DIR"
-    ln -sfn "$AC_BIN/request-clear" "$AC_LINK"
+    local l
+    for l in "$AC_LINK" "$AC_RENAME_LINK"; do
+        [ "$(readlink "$l" 2>/dev/null)" != "$AC_BIN/${l##*/}" ] || continue
+        mkdir -p "$AC_DIR"
+        ln -sfn "$AC_BIN/${l##*/}" "$l"
+    done
+}
+
+# In C collation only, because other locales let [a-z] match letters such as é.
+ac_valid_name() (
+    LC_ALL=C
+    shopt -u nocasematch
+    [[ $1 =~ $AC_NAME_RE ]]
+)
+
+# Print the pid of a live session whose registry name is $1, or fail.
+ac_name_owner() {
+    local f p st
+    for f in "$AC_SESSIONS"/*.json; do
+        p=${f##*/}
+        p=${p%.json}
+        [ "$(ac_get "$f" name)" = "$1" ] || continue
+        # A registry file can outlive its session, and its pid can be reused.
+        st=$(ac_get "$f" procStart)
+        if [ -n "$st" ]; then
+            [ "$(ac_key "$p")" = "$p-$st" ] || continue
+        else
+            [ -r "/proc/$p/stat" ] || continue
+        fi
+        printf '%s\n' "$p"
+        return 0
+    done
+    return 1
+}
+
+# Under ac_lock: print why request file $1 still blocks a new request, or fail when it is absent or stale.
+ac_request_pending() {
+    local state at fk
+    [ -r "$1" ] || return 1
+    state=$(ac_get "$1" state)
+    # A fire.sh that died, or an arm that never fired, must not block forever.
+    case $state in
+    fired)
+        fk=$(ac_get "$1" fire_key)
+        if [ -n "$fk" ] && [ "$(ac_key "${fk%%-*}")" = "$fk" ]; then
+            echo "a request is already fired for this session"
+            return 0
+        fi
+        ac_log "stale fired request: its fire.sh is gone"
+        ;;
+    armed)
+        at=$(ac_get "$1" armed_at)
+        if [ $(($(ac_now) - ${at:-0})) -le "$AC_FIRE_TTL" ]; then
+            echo "a request is already armed for this session"
+            return 0
+        fi
+        ac_log "stale armed request"
+        ;;
+    confirmed)
+        at=$(ac_get "$1" confirmed_at)
+        if [ $(($(ac_now) - ${at:-0})) -le "$AC_CONFIRM_TTL" ]; then
+            echo "a request is already confirmed for this session"
+            return 0
+        fi
+        ac_log "expired confirmed request"
+        ;;
+    esac
+    return 1
 }
 
 # Is Claude Code's prompt suggestion off for pid $1? Else print why not.

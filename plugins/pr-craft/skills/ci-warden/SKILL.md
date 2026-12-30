@@ -227,18 +227,23 @@ The warden's value is combining what each of them holds separately.
 
 ### Make the warden easy to find
 
-The human and the peers must find the warden without searching, also after a
-restart gives every session a new pid. So the warden's session name starts
-with its role: `warden-<repo>-<pid>`, for example `warden-httraqt-874861`.
+The human and the peers must find the warden without searching. So the warden
+takes the name `warden-<repo>`, for example `warden-httraqt`. The name holds no
+pid, so a restarted warden keeps the same address.
 
-- To start a warden, launch it with `CLAUDE_ROLE=warden claude`. The launcher
-  then names the session `warden-<repo>-<pid>`.
-- When a running session becomes the warden, ask the human to type
-  `/rename warden-<repo>-<pid>`, with the pid from `/whoami`. A session cannot
-  rename itself.
-- After a rename, run `session-role.sh set warden` again, because roles are
-  keyed by name. Then send the new name to the owner of every open PR, because
-  a message to the old name no longer reaches you.
+- At warden start, rename yourself with the auto-clear plugin. Run
+  `bash ~/.claude/auto-clear/request-rename warden-<repo>` as the last action
+  of a turn, alone in its Bash call. When the turn ends, the plugin types
+  `/rename warden-<repo>` into your terminal. In your next turn, check the
+  name with `/whoami`, then run `session-role.sh set warden`.
+- If `request-rename` is missing or refuses, keep your current name and tell
+  the human why. The file is missing when the plugin is not installed. The
+  plugin refuses outside GNU screen and tmux.
+- The plugin also refuses while another live session holds the name. So a
+  restarted warden takes the name only after the old session is gone. Until
+  then, keep your name and say which session still holds `warden-<repo>`.
+- Peers must still learn your name. After the rename, send it once to the
+  owner of every open PR, because messages to the old name no longer arrive.
 - To find the wardens, look for names that start with `warden-` in
   `ListAgents`, or run `session-role.sh list`.
 
@@ -327,6 +332,8 @@ the keyboard. Use it past 85%, or when its own warning tells you to:
    the wake from it, then run the next sweep."
 4. After the resume, list your scheduled wakes. Arm the wake again from the
    state file if it is gone, and cancel any copy so only one runs.
+
+Your name stays after the clear, so peers can still reach you.
 
 If `request-clear` refuses, the session is not cleared. Note why in the block,
 and fall back to the human or to compaction as above.

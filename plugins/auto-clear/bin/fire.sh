@@ -27,8 +27,22 @@ ac_set "$req" "$(jq -nc --argjson t "$fired_at" --arg f "$(ac_key $$)" '{state: 
 exec 9>&-
 
 rc=0
-bash "$AC_BIN/inject.sh" --mark "$mark" --key "$key" --tool-use "$tool_use" --transcript "$transcript" "$pid" "$sid" || rc=$?
-ac_lock "$key"
+if [ "$(ac_get "$req" action)" = rename ]; then
+    name=$(ac_get "$req" name)
+    bash "$AC_BIN/inject.sh" --key "$key" --rename "$name" "$pid" "$sid" || rc=$?
+    ac_lock "$key"
+    if [ "$rc" = 0 ]; then
+        ! ours fired || {
+            ac_set "$req" "$(jq -nc --argjson t "$(ac_now)" '{state: "done", done_at: $t}')"
+            mv -f "$req" "$req.last"
+        }
+        ac_log "renamed pid=$pid to $name"
+        exit 0
+    fi
+else
+    bash "$AC_BIN/inject.sh" --mark "$mark" --key "$key" --tool-use "$tool_use" --transcript "$transcript" "$pid" "$sid" || rc=$?
+    ac_lock "$key"
+fi
 # SessionStart may have recorded this clear already, and may have removed the mark.
 [ "$rc" != 0 ] || {
     ac_note_clear "$key" "$fired_at"
