@@ -1,0 +1,8 @@
+{
+  "name": "session-respawn",
+  "description": "Bring every Claude Code session back after a reboot: a skill asks each session to save its work and waits until all are ready, a script records them, and after the reboot reopens each one in its own GNU screen or tmux window with claude --resume.",
+  "version": "0.1.0",
+  "author": {"name": "Xavier Roche"},
+  "license": "MIT",
+  "homepage": "https://github.com/xroche/skills/tree/main/plugins/session-respawn"
+}

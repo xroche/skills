@@ -29,6 +29,11 @@
       "name": "auto-clear",
       "source": "./plugins/auto-clear",
       "description": "Let a long session clear its own context and carry on: it writes a checkpoint, a hook types /clear into its GNU screen or tmux terminal, and the fresh session resumes from the checkpoint."
+    },
+    {
+      "name": "session-respawn",
+      "source": "./plugins/session-respawn",
+      "description": "Bring every session back after a reboot: each one saves its work first, then all reopen in screen or tmux windows with claude --resume."
     }
   ]
 }
