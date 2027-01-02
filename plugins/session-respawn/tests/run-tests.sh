@@ -174,6 +174,8 @@ check "restore works with no screen or tmux in the manifest" '[[ $(RESPAWN_DIR=$
 check "restore picks tmux when most sessions ran in it" '[[ $(RESPAWN_DIR=$T/nohead PATH=$T/bin:$PATH bash "$B" restore --dry-run 2>&1) == *"in tmux session"* ]]'
 sed 1d "$M" >"$T/nohead/manifest.tsv"
 check "restore refuses a manifest with no header" '! RESPAWN_DIR=$T/nohead bash "$B" restore --dry-run >/dev/null 2>&1'
+head -1 "$M" >"$T/nohead/manifest.tsv"
+check "restore says so when the manifest lists no session" '[[ $(RESPAWN_DIR=$T/nohead bash "$B" restore --dry-run 2>&1) == *"lists no session" ]]'
 for d in 'ca^ret' 'do$x'; do
     mkdir -p "$T/$d"
     cp "$M" "$T/$d/manifest.tsv"
@@ -227,7 +229,7 @@ out=$(bash "$B" wait 0) || rc=$?
 check "wait times out and names who is missing" '[ "$rc" = 1 ] && [[ $out == *"not ready: repo-101 $S2"* ]]'
 CLAUDE_PID=$p2 bash "$B" ready
 check "ready marks the session named by CLAUDE_PID" '[ -e "$T/state/ready/$S2" ]'
-check "ready refuses outside a Claude session" '! bash "$B" ready 2>/dev/null'
+check "ready refuses outside a Claude session" '[[ $(bash "$B" ready 2>&1) != *jq* ]] && ! bash "$B" ready 2>/dev/null'
 bash -c 'echo "{\"sessionId\":\"'$S3'\",\"kind\":\"interactive\"}" >"$RESPAWN_SESSIONS/$$.json"; bash "$1" ready; true' _ "$B"
 check "ready finds its own session among its ancestors" '[ -e "$T/state/ready/$S3" ]'
 cp "$T/state/ready/.expected" "$T/expected"

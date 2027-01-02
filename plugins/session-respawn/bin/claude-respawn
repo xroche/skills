@@ -211,6 +211,7 @@ restore() {
     done
     [ -r "$MAN" ] || die "no saved list at $MAN"
     head -1 "$MAN" | grep -qxF "$HEADER" || die "$MAN is not a v1 manifest"
+    grep -qv '^#' "$MAN" || die "$MAN lists no session"
     if [ -z "$mux" ]; then
         mux=$(grep -v '^#' "$MAN" | cut -f1 | { grep -xE 'screen|tmux' || true; } | sort | uniq -c | sort -rn | awk 'NR==1{print $2}')
         [ -n "$mux" ] || mux=$(command -v tmux >/dev/null && echo tmux || echo screen)
@@ -319,8 +320,9 @@ drain_start() {
 }
 
 ready() {
-    local sid
-    sid=$(jq -r '.sessionId // ""' "$(own_registry)")
+    local reg sid
+    reg=$(own_registry)
+    sid=$(jq -r '.sessionId // ""' "$reg")
     [[ $sid =~ $UUID ]] || die "no usable sessionId for this session"
     mkdir -p "$READY"
     touch "$READY/$sid"
