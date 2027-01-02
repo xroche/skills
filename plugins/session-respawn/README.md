@@ -2,7 +2,7 @@
 
 A reboot kills every Claude Code session on the machine. The transcripts
 survive, so `claude --resume <id>` can bring each one back, but finding twenty
-ids, folders and names by hand is slow. This plugin does it for you.
+ids, folders and names by hand is slow.
 
 ```
 /prepare-reboot                 # in any session, before the reboot
@@ -37,9 +37,10 @@ The skill drains the sessions before the reboot:
 claude-respawn save                  record the live sessions
 claude-respawn show                  print the saved list
 claude-respawn restore [OPTIONS]     reopen each session in its own window
-claude-respawn whoami                print this session's name
-claude-respawn drain-start | ready NAME | wait [SECONDS]
+claude-respawn drain-start | ready | wait [SECONDS]
 ```
+
+`ready` marks the Claude session that runs it, so it takes no name.
 
 `save` reads Claude Code's session registry, `~/.claude/sessions/<pid>.json`.
 It records each live interactive session: its screen or tmux window, folder,
@@ -48,9 +49,15 @@ old window order. Delete a line to leave that session out.
 
 `restore` opens one window per line, titled with the session name. The window
 runs your shell as an interactive shell, so your own `claude` wrapper or alias
-applies. It runs `claude --resume <id> -n <name>` there, and the shell stays
-open when Claude exits. It skips a session that already runs, a folder that is
-gone, and a session with no transcript, and says why. Options:
+applies. It runs `claude --resume <id> --name=<name>` there, and the shell
+stays open when Claude exits. It skips a session that already runs, a folder
+that is gone, and a session with no transcript, and says why.
+
+Then `restore` waits up to 30 seconds for each session to come back. When a
+session comes back under another name, because a launcher renamed it,
+`restore` prints the old name, the new name and the session id. It also
+appends them to `~/.claude/respawn/renamed.tsv`. When a session does not come
+back, `restore` names it and exits with an error. Options:
 
 - `--mux screen|tmux` picks the multiplexer. The default is the one most
   sessions were saved from.
@@ -71,16 +78,13 @@ ln -s ~/.claude/plugins/marketplaces/xroche-skills/plugins/session-respawn/bin/c
 ## Limits
 
 - **The registry is not a documented interface.** If a Claude Code release
-  renames a field, `save` stops with an error and keeps the previous list. It
-  never writes a list with missing sessions.
-- **It needs Linux.** The window of each session comes from
-  `/proc/<pid>/environ`. Elsewhere `save` still works, but the window order
-  is lost.
+  renames `sessionId` or `cwd`, `save` stops with an error and keeps the
+  previous list. It does the same when a registry file cannot be read.
+- **It needs Linux, `jq`, and screen or tmux.** The script reads `/proc`
+  to find each window and to tell a live session from a reused process id.
+  `ready` also reads it to find its own session.
+- **Your shell must be bash, zsh or sh.** With fish or tcsh, the windows run
+  bash, so a `claude` alias defined only in that shell does not apply.
 - **It types nothing.** `restore` creates new windows and gives each one a
   command to run. It never sends keys to a window that already exists.
 
-## Test
-
-`bash tests/run-tests.sh` runs an offline test. Its fake registry is backed by
-`sleep` processes, and a fake `claude` logs its folder and arguments. It drives
-a real GNU screen and a stub tmux.

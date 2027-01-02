@@ -122,7 +122,7 @@ types keys into your terminal.
 
 ## session-respawn
 
-For the machine that runs twenty sessions and has to reboot.
+Use it when a machine that runs many sessions has to reboot.
 
 `/prepare-reboot` asks every session to move its work out of `/tmp` and write
 its checkpoint, then waits until they all say they are ready. After the reboot,

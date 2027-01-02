@@ -4,12 +4,13 @@
 set -euo pipefail
 
 CFG=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
-SESS=${RESPAWN_SESSIONS:-$CFG/sessions}
+REGISTRY=${RESPAWN_SESSIONS:-$CFG/sessions}
 PROJ=${RESPAWN_PROJECTS:-$CFG/projects}
 DIR=${RESPAWN_DIR:-$CFG/respawn}
 MAN=$DIR/manifest.tsv
 READY=$DIR/ready
 HEADER='# claude-respawn manifest v1: mux window status cwd session-id name'
+UUID='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 
 die() {
     echo "claude-respawn: $*" >&2
@@ -24,72 +25,106 @@ usage: claude-respawn COMMAND
   restore [OPTIONS]    open one window per saved session and resume it
       --mux screen|tmux    multiplexer to use (default: the one most sessions were saved from)
       --session NAME       screen or tmux session to create or reuse (default: claude)
-      --rename-re REGEX    names matching REGEX are not passed with -n, so a launcher can rename
+      --rename-re REGEX    names matching REGEX are not passed with --name, so a launcher can rename
       --dry-run            print what would run
-  whoami               print the name of the Claude session that runs this command
   drain-start          list the live sessions to wait for, and forget older ready marks
-  ready NAME           mark session NAME as ready for the reboot
+  ready                mark the Claude session that runs this command as ready for the reboot
   wait [SECONDS]       wait until every listed session is ready or gone (default 2700)
 EOF
     exit 2
 }
 
+# Field N of /proc/PID/stat, counted after the command name, which may hold spaces.
+stat_of() {
+    local s
+    s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+    awk -v n="$2" '{print $n}' <<<"${s##*) }"
+}
+ppid_of() { stat_of "$1" 2; }
+
+# Is PID running, and is it the process that started at START? A reused pid is not.
+alive() {
+    kill -0 "$1" 2>/dev/null || return 1
+    [ -z "$2" ] || [ "$(stat_of "$1" 20)" = "$2" ]
+}
+
 # Print "pid<TAB>json" for each live interactive session in the registry.
 live_sessions() {
-    local f pid
-    for f in "$SESS"/*.json; do
-        [ -r "$f" ] || continue
+    local f pid meta prog='[.kind // "interactive", .procStart // ""] | map(tostring) | join(" ")'
+    for f in "$REGISTRY"/*.json; do
+        [ -e "$f" ] || continue
         pid=${f##*/}
         pid=${pid%.json}
         case $pid in '' | *[!0-9]*) continue ;; esac
         kill -0 "$pid" 2>/dev/null || continue
-        [ "$(jq -r '.kind // "interactive"' "$f" 2>/dev/null)" = interactive ] || continue
+        # Claude Code rewrites the file as it works, so a failed read gets one retry.
+        meta=$(jq -r "$prog" "$f" 2>/dev/null) ||
+            meta=$(sleep 0.2 && jq -r "$prog" "$f" 2>/dev/null) ||
+            die "cannot read $f"
+        [ "${meta%% *}" = interactive ] || continue
+        alive "$pid" "${meta#* }" || continue
         printf '%s\t%s\n' "$pid" "$f"
     done
 }
 
+env_of() { { tr '\0' '\n' <"/proc/$1/environ" || true; } 2>/dev/null | sed -n "s/^$2=//p"; }
+
 # Print "screen <window>" or "tmux <session:window>" for a pid, or "- -" when neither is known.
+# The nearest ancestor wins, so a tmux run inside screen reports tmux.
 mux_of() {
-    local env sty win tm pane
-    env=$(tr '\0' '\n' <"/proc/$1/environ" 2>/dev/null) || {
-        echo "- -"
-        return
-    }
-    sty=$(sed -n 's/^STY=//p' <<<"$env")
-    win=$(sed -n 's/^WINDOW=//p' <<<"$env")
-    tm=$(sed -n 's/^TMUX=//p' <<<"$env")
-    pane=$(sed -n 's/^TMUX_PANE=//p' <<<"$env")
-    if [ -n "$sty" ] && [ -n "$win" ]; then
-        echo "screen $win"
-    elif [ -n "$tm" ] && [ -n "$pane" ]; then
-        echo "tmux $(tmux -S "${tm%%,*}" display-message -p -t "$pane" '#{session_name}:#{window_index}' 2>/dev/null || echo -)"
-    else
-        echo "- -"
+    local sty tm spid=- tpid=- p w=$1
+    sty=$(env_of "$1" STY)
+    tm=$(env_of "$1" TMUX)
+    [ -z "$sty" ] || spid=${sty%%.*}
+    if [ -n "$tm" ]; then
+        tpid=${tm#*,}
+        tpid=${tpid%%,*}
     fi
+    while p=$(ppid_of "$w") && [ "${p:-0}" -gt 1 ]; do
+        if [ "$p" = "$spid" ]; then
+            echo "screen $(env_of "$1" WINDOW | tr -d '\t')"
+            return
+        fi
+        if [ "$p" = "$tpid" ]; then
+            echo "tmux $(tmux -S "${tm%%,*}" display-message -p -t "$(env_of "$1" TMUX_PANE)" '#{session_name}:#{window_index}' 2>/dev/null | tr -d '\t' || echo -)"
+            return
+        fi
+        w=$p
+    done
+    echo "- -"
 }
 
-transcript_of() {
+has_transcript() {
     compgen -G "$PROJ/*/$1.jsonl" >/dev/null
 }
 
 save() {
-    local pid f tmp n=0 busy=() row mux sid cwd name status
+    local pid f tmp n=0 busy=() row mux sid cwd name status seen=" " list
+    # Not a process substitution: a die inside it would only end the subshell.
+    list=$(live_sessions)
     mkdir -p "$DIR"
     tmp=$(mktemp "$MAN.XXXXXX")
-    trap 'rm -f "$tmp"' EXIT
+    trap 'rm -f "$tmp" "$tmp.2"' EXIT
     while IFS=$'\t' read -r pid f; do
-        row=$(jq -r '[.sessionId // "", .cwd // "", .name // "", .status // ""] | map(tostring | gsub("[\t\n\u001f]"; " ")) | join("\u001f")' "$f" 2>/dev/null) || die "cannot parse $f"
+        [ -n "$f" ] || continue
+        # Control characters in the folder become \x01, which the check below refuses.
+        row=$(jq -r '[.sessionId // "", .cwd // "", .name // "", .status // ""] | map(tostring)
+            | (.[1] |= gsub("[\u0001-\u001f\u007f]"; "\u0001")) | (.[2,3] |= gsub("[\t\n\u001f]"; " ")) | join("\u001f")' "$f" 2>/dev/null) ||
+            die "cannot parse $f"
         IFS=$'\x1f' read -r sid cwd name status <<<"$row"
         # An empty id or folder means Claude Code changed its registry format: refuse rather than save a partial list.
-        [[ $sid =~ ^[0-9a-f-]{36}$ ]] || die "$f: no usable sessionId; the registry format may have changed, nothing saved"
+        [[ $sid =~ $UUID ]] || die "$f: no usable sessionId; the registry format may have changed, nothing saved"
         [ "${cwd:0:1}" = / ] || die "$f: no usable cwd; the registry format may have changed, nothing saved"
-        transcript_of "$sid" || echo "warning: no transcript for $name ($sid), it cannot be resumed" >&2
+        [[ $cwd != *[[:cntrl:]]* ]] || die "$f: the folder of $name holds a control character, nothing saved"
+        [[ $seen != *" $sid "* ]] || die "$f: session $sid is listed twice, nothing saved"
+        seen+="$sid "
+        has_transcript "$sid" || echo "warning: no transcript for $name ($sid), it cannot be resumed" >&2
         [ "$status" != busy ] || busy+=("$name")
         mux=$(mux_of "$pid")
         printf '%s\t%s\t%s\t%s\t%s\t%s\n' "${mux%% *}" "${mux#* }" "${status:--}" "$cwd" "$sid" "$name" >>"$tmp"
         n=$((n + 1))
-    done < <(live_sessions)
-    [ "$n" -gt 0 ] || die "no live interactive session found in $SESS, nothing saved"
+    done <<<"$list"
+    [ "$n" -gt 0 ] || die "no live interactive session found in $REGISTRY, nothing saved"
     {
         echo "$HEADER"
         # Known windows first, in window order, then sessions outside screen and tmux.
@@ -109,8 +144,43 @@ show() {
 
 q() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 
+# title_of NAME SID: a window title that neither screen nor tmux interprets.
+title_of() {
+    local t=${1//[^A-Za-z0-9._-]/-}
+    echo "${t:-$2}"
+}
+
+# open_window MUX SESSION TITLE LAUNCH: run the script LAUNCH in a new window of SESSION.
+open_window() {
+    if [ "$1" = screen ]; then
+        if ! screen -S "$2" -Q echo '' >/dev/null 2>&1; then
+            screen -dmS "$2"
+            # A new session ignores -X until its socket answers.
+            for _ in $(seq 50); do
+                if screen -S "$2" -Q echo '' >/dev/null 2>&1; then break; fi
+                sleep 0.1
+            done
+        fi
+        screen -S "$2" -X screen -t "$3" /bin/sh "$4"
+    elif ! tmux has-session -t "=$2" 2>/dev/null; then
+        tmux new-session -d -s "$2" -n "$3" "/bin/sh $(q "$4")"
+    else
+        tmux new-window -t "$2:" -n "$3" "/bin/sh $(q "$4")"
+    fi
+}
+
+# Print "sid<TAB>name" for each live session.
+live_names() {
+    local f list
+    list=$(live_sessions)
+    while IFS=$'\t' read -r _ f; do
+        [ -n "$f" ] || continue
+        jq -r '[.sessionId // "", .name // ""] | map(tostring | gsub("[\t\n]"; " ")) | join("\t")' "$f" 2>/dev/null || true
+    done <<<"$list"
+}
+
 restore() {
-    local mux="" ses=claude re="" dry=0 status cwd sid name cmd n=0 shell first=1
+    local mux="" mux_session=claude re="" dry=0 cwd sid name cmd n=0 shell claude live launch launched=()
     while [ $# -gt 0 ]; do
         case $1 in
         --mux)
@@ -118,7 +188,7 @@ restore() {
             shift 2
             ;;
         --session)
-            ses=${2:?}
+            mux_session=${2:?}
             shift 2
             ;;
         --rename-re)
@@ -135,71 +205,97 @@ restore() {
     [ -r "$MAN" ] || die "no saved list at $MAN"
     head -1 "$MAN" | grep -qxF "$HEADER" || die "$MAN is not a v1 manifest"
     if [ -z "$mux" ]; then
-        mux=$(grep -v '^#' "$MAN" | cut -f1 | grep -xE 'screen|tmux' | sort | uniq -c | sort -rn | awk 'NR==1{print $2}')
+        mux=$(grep -v '^#' "$MAN" | cut -f1 | { grep -xE 'screen|tmux' || true; } | sort | uniq -c | sort -rn | awk 'NR==1{print $2}')
         [ -n "$mux" ] || mux=$(command -v tmux >/dev/null && echo tmux || echo screen)
     fi
     case $mux in screen | tmux) ;; *) die "--mux must be screen or tmux" ;; esac
     [ "$dry" = 1 ] || command -v "$mux" >/dev/null || die "$mux is not installed"
+    # screen expands these in the path of each window's launch script.
+    [[ $DIR != *[\$\\\"\'[:cntrl:]]* ]] || die "$DIR holds a quote, a backslash, a \$ or a control character; set RESPAWN_DIR"
+    # The launch script quotes for a POSIX shell, so fish and tcsh users get bash.
     shell=${SHELL:-/bin/bash}
-    local live_ids="" f
-    while IFS=$'\t' read -r _ f; do live_ids+=$(jq -r '.sessionId' "$f" 2>/dev/null)$'\n'; done < <(live_sessions)
-    while IFS=$'\t' read -r _ _ status cwd sid name; do
+    case ${shell##*/} in bash | zsh | sh | dash | ksh) ;; *) shell=/bin/bash ;; esac
+    # A bare claude lets the interactive shell expand the user's alias.
+    claude=claude
+    [ -z "${RESPAWN_CLAUDE:-}" ] || claude=$(q "$RESPAWN_CLAUDE")
+    live=$(live_names | cut -f1)
+    while IFS=$'\t' read -r _ _ _ cwd sid name; do
+        [[ $sid =~ $UUID ]] || {
+            echo "skip ${name:-a line}: bad session id '$sid'" >&2
+            continue
+        }
         [ -d "$cwd" ] || {
             echo "skip $name: $cwd is gone" >&2
             continue
         }
-        transcript_of "$sid" || {
+        has_transcript "$sid" || {
             echo "skip $name: no transcript for $sid" >&2
             continue
         }
-        if grep -qxF "$sid" <<<"$live_ids"; then
+        if grep -qxF "$sid" <<<"$live"; then
             echo "skip $name: already running" >&2
             continue
         fi
-        cmd="$(q "${RESPAWN_CLAUDE:-claude}") --resume $sid"
-        if [ -n "$name" ] && { [ -z "$re" ] || ! [[ $name =~ $re ]]; }; then cmd+=" -n $(q "$name")"; fi
+        live+=$'\n'$sid
+        cmd="$claude --resume $sid"
+        if [ -n "$name" ] && { [ -z "$re" ] || ! [[ $name =~ $re ]]; }; then cmd+=" $(q "--name=$name")"; fi
         echo "${name:-$sid}: cd $(q "$cwd") && $cmd"
         n=$((n + 1))
         [ "$dry" = 0 ] || continue
         # screen re-parses quotes and backslashes in -X arguments, so each window runs a script file instead.
-        local launch=$DIR/launch/$sid.sh
+        launch=$DIR/launch/$sid.sh
         mkdir -p "$DIR/launch"
         # An interactive shell loads the user's claude wrapper, and stays open when claude exits.
         printf 'cd %s || exit 1\nexec %s -ic %s\n' "$(q "$cwd")" "$(q "$shell")" "$(q "$cmd; exec $(q "$shell") -i")" >"$launch"
-        if [ "$mux" = screen ]; then
-            if ! screen -S "$ses" -Q echo '' >/dev/null 2>&1; then
-                screen -dmS "$ses"
-                # A new session ignores -X until its socket answers.
-                for _ in $(seq 50); do
-                    if screen -S "$ses" -Q echo '' >/dev/null 2>&1; then break; fi
-                    sleep 0.1
-                done
-            fi
-            screen -S "$ses" -X screen -t "${name:-$sid}" /bin/sh "$launch"
-        elif [ "$first" = 1 ] && ! tmux has-session -t "=$ses" 2>/dev/null; then
-            tmux new-session -d -s "$ses" -n "${name:-$sid}" "/bin/sh $(q "$launch")"
-        else
-            tmux new-window -t "$ses:" -n "${name:-$sid}" "/bin/sh $(q "$launch")"
-        fi
-        first=0
+        open_window "$mux" "$mux_session" "$(title_of "$name" "$sid")" "$launch"
+        launched+=("$sid"$'\t'"$name")
         sleep "${RESPAWN_DELAY:-2}"
     done < <(grep -v '^#' "$MAN")
     if [ "$dry" = 1 ]; then
-        echo "dry run: $n sessions would resume in $mux session '$ses'"
-    else
-        echo "resumed $n sessions in $mux session '$ses'; attach with: $([ "$mux" = screen ] && echo "screen -r $ses" || echo "tmux attach -t $ses")"
+        echo "dry run: $n sessions would resume in $mux session '$mux_session'"
+        return
     fi
+    echo "started $n sessions in $mux session '$mux_session'; attach with: $([ "$mux" = screen ] && echo "screen -r $mux_session" || echo "tmux attach -t $mux_session")"
+    [ "$n" -eq 0 ] || check_back "${launched[@]}"
 }
 
-whoami_() {
-    local p=$$ f
-    while [ "$p" -gt 1 ]; do
-        f=$SESS/$p.json
-        if [ -r "$f" ]; then
-            jq -r '.name // .sessionId' "$f"
+# check_back "sid<TAB>name"...: wait for each session to register, then record the names that changed.
+check_back() {
+    local end=$((SECONDS + ${RESPAWN_WAIT:-30})) now row sid old new missing renamed=""
+    while :; do
+        now=$(live_names)
+        missing=""
+        for row in "$@"; do
+            grep -q "^${row%%$'\t'*}"$'\t' <<<"$now" || missing+="${row#*$'\t'} "
+        done
+        if [ -z "$missing" ] || [ "$SECONDS" -ge "$end" ]; then break; fi
+        sleep 1
+    done
+    for row in "$@"; do
+        sid=${row%%$'\t'*}
+        old=${row#*$'\t'}
+        new=$(awk -F'\t' -v s="$sid" '$1 == s {print $2; exit}' <<<"$now")
+        if [ -z "$new" ] || [ "$new" = "$old" ]; then continue; fi
+        renamed+="$old"$'\t'"$new"$'\t'"$sid"$'\n'
+    done
+    if [ -n "$renamed" ]; then
+        printf '%s' "$renamed" >>"$DIR/renamed.tsv"
+        echo "renamed (old, new, session id), also appended to $DIR/renamed.tsv:"
+        printf '%s' "$renamed"
+    fi
+    [ -z "$missing" ] || die "did not come back: $missing"
+}
+
+# The registry file of the Claude session that runs this command.
+own_registry() {
+    local p=${CLAUDE_PID:-$$} f
+    while [ "${p:-0}" -gt 1 ]; do
+        f=$REGISTRY/$p.json
+        if [ -r "$f" ] && [ "$(jq -r '.kind // "interactive"' "$f" 2>/dev/null)" = interactive ]; then
+            echo "$f"
             return
         fi
-        p=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null) || break
+        p=$(ppid_of "$p") || break
     done
     die "not run from inside a Claude session"
 }
@@ -208,25 +304,26 @@ drain_start() {
     mkdir -p "$READY"
     find "$READY" -mindepth 1 -maxdepth 1 -delete
     live_sessions | while IFS=$'\t' read -r pid f; do
-        printf '%s\t%s\n' "$pid" "$(jq -r '.name // .sessionId' "$f")"
+        jq -r --arg p "$pid" '[.sessionId // "", $p, .procStart // "", (if (.name // "") == "" then .sessionId // "" else .name end)] | map(tostring | gsub("[\t\n]"; " ")) | join("\t")' "$f"
     done >"$READY/.expected"
-    cut -f2 "$READY/.expected"
+    cut -f4 "$READY/.expected"
 }
 
 ready() {
-    local name=${1:?usage: claude-respawn ready NAME}
-    [[ $name =~ ^[A-Za-z0-9._-]+$ ]] || die "bad session name: $name"
+    local sid
+    sid=$(jq -r '.sessionId // ""' "$(own_registry)")
+    [[ $sid =~ $UUID ]] || die "no usable sessionId for this session"
     mkdir -p "$READY"
-    touch "$READY/$name"
+    touch "$READY/$sid"
 }
 
 wait_() {
-    local end=$((SECONDS + ${1:-2700})) miss pid name
+    local end=$((SECONDS + ${1:-2700})) miss sid pid start name
     [ -r "$READY/.expected" ] || die "run drain-start first"
     while :; do
         miss=""
-        while IFS=$'\t' read -r pid name; do
-            [ -e "$READY/$name" ] || ! kill -0 "$pid" 2>/dev/null || miss+="$name "
+        while IFS=$'\t' read -r sid pid start name; do
+            [[ $sid =~ $UUID ]] && [ -e "$READY/$sid" ] || ! alive "$pid" "$start" || miss+="$name "
         done <"$READY/.expected"
         [ -n "$miss" ] || {
             echo "all sessions ready"
@@ -247,9 +344,8 @@ restore)
     shift
     restore "$@"
     ;;
-whoami) whoami_ ;;
 drain-start) drain_start ;;
-ready) ready "${2:-}" ;;
+ready) ready ;;
 wait) wait_ "${2:-}" ;;
 *) usage ;;
 esac

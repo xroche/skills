@@ -1,6 +1,6 @@
 ---
 name: prepare-reboot
-description: Get every Claude Code session on this machine ready for a reboot, then save the list so they can all be resumed after it. Use when the user says they will reboot, restart or migrate the machine, or asks to prepare the sessions for it.
+description: Get every Claude Code session here ready for a reboot, then save the list so they can be resumed after it. Use when the user says they will reboot, restart or migrate the machine, or asks to prepare the sessions for it.
 user-invocable: true
 ---
 
@@ -13,10 +13,12 @@ brings each conversation back. These do not survive:
 - background shells, subagents, `Monitor` watches and `CronCreate` wakeups
 - a turn in progress: the session comes back idle, waiting for a prompt
 
-So each session must move what it still needs out of `/tmp` and write down
-what to re-arm. You ask them to, wait until they all say they are ready, then
-save the list. The script is `bash ${CLAUDE_PLUGIN_ROOT}/bin/claude-respawn`,
-written `claude-respawn` below.
+So each session must move what it still needs out of `/tmp`, and write down
+what to re-arm. You ask them to do it, wait until they all say they are ready,
+and then save the list. The script is
+`bash ${CLAUDE_PLUGIN_ROOT}/bin/claude-respawn`, written `claude-respawn`
+below. Give the other sessions and the user the full path, with
+`${CLAUDE_PLUGIN_ROOT}` expanded, because they cannot expand it.
 
 ## 1. List the sessions
 
@@ -37,14 +39,13 @@ because the reboot does not touch them. Fill in the parts in brackets.
 >    as /var/tmp or your project.
 > 2. Write your checkpoint. Note which background jobs, Monitor watches and
 >    CronCreate wakeups you must re-arm, because all of them die.
-> 3. Then run: `claude-respawn ready <your session name>`, with the full path
->    [path to the script].
+> 3. Then run `bash [full path to the script] ready`. It finds your session
+>    by itself.
 > Send no reply. The ready mark tells me you are done.
 
 ## 3. Get yourself ready
 
-Do the same three steps for this session. `claude-respawn whoami` prints your
-own name.
+Do the same three steps for this session.
 
 ## 4. Wait
 
@@ -61,9 +62,12 @@ prints, such as a busy session or a missing transcript.
 Then tell the user the two commands for after the reboot:
 
 ```
-claude-respawn restore
+bash [full path to the script] restore
 screen -r claude        # or: tmux attach -t claude
 ```
+
+`restore` waits for each session to come back. It prints any session that
+came back under a new name, and names any session that did not come back.
 
 If `wait` timed out, name the missing sessions and let the user decide. Do not
 save until they have answered.
