@@ -1,6 +1,6 @@
 # skills
 
-Claude Code skills I use and am willing to stand behind. Five plugins.
+Claude Code skills I use and am willing to stand behind. Six plugins.
 
 ```
 /plugin marketplace add xroche/skills
@@ -9,6 +9,7 @@ Claude Code skills I use and am willing to stand behind. Five plugins.
 /plugin install what-could-go-wrong@xroche-skills
 /plugin install compact-text@xroche-skills
 /plugin install auto-clear@xroche-skills
+/plugin install session-respawn@xroche-skills
 ```
 
 ## adversarial-review
@@ -119,6 +120,16 @@ and the fresh session resumes from the checkpoint. No one has to type. Read
 [its README](plugins/auto-clear/README.md) before you install it, because it
 types keys into your terminal.
 
+## session-respawn
+
+For the machine that runs twenty sessions and has to reboot.
+
+`/prepare-reboot` asks every session to move its work out of `/tmp` and write
+its checkpoint, then waits until they all say they are ready. After the reboot,
+`claude-respawn restore` reopens each session in its own screen or tmux window,
+in its old folder, with `claude --resume`. See
+[its README](plugins/session-respawn/README.md).
+
 ## Why the reviews are adversarial
 
 Generic charters return generic findings. "Review this diff for bugs" surfaces
@@ -161,7 +172,8 @@ script. Per-agent
 model choice is used to double the hardest invariant and to run the prose pass on
 something cheap; both degrade gracefully without it. Some passes shell out to
 `gh`. `what-could-go-wrong` downloads TLA+ and a JRE on first use, into a cache
-under your home directory. `auto-clear` needs Linux, `jq`, and GNU screen or tmux.
+under your home directory. `auto-clear` and
+`session-respawn` need Linux, `jq`, and GNU screen or tmux.
 
 ## Author and licence
 
