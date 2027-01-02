@@ -27,6 +27,7 @@ export RESPAWN_CLAUDE=$T/bin/claude RESPAWN_DELAY=0 RESPAWN_POLL=0.2 RESPAWN_WAI
 mkdir -p "$T/sess" "$T/proj/p" "$T/bin" "$T/work a" "$T/work b"
 sq="'"
 TAB=$'\t'
+NL=$'\n'
 start_of() {
     local s
     s=$(cat "/proc/$1/stat")
@@ -47,7 +48,7 @@ EOF
 # The stub tmux knows one pane, remembers whether its session exists, and logs every other call.
 cat >"$T/bin/tmux" <<EOF
 #!/bin/bash
-case "\$*" in *display-message*) echo main:3; exit ;; esac
+case "\$*" in *display-message*-t\ %1\ *) echo main:3; exit ;; esac
 [ "\$1" != has-session ] || exec test -e "$T/tmux.has"
 [ "\$1" != new-session ] || touch "$T/tmux.has"
 printf "%s|" "\$@" >>"$T/tmux.log"; echo >>"$T/tmux.log"
@@ -81,9 +82,13 @@ S2=22222222-2222-2222-2222-222222222222
 S3=33333333-3333-3333-3333-333333333333
 S4=44444444-4444-4444-4444-444444444444
 S5=55555555-5555-5555-5555-555555555555
+S6=66666666-6666-6666-6666-666666666666
 fake $S1 "$T/work a" repo-101 idle STY=$$.x WINDOW=10
 fake $S2 "$T/work b" warden-repo busy STY=$$.x WINDOW=2
-fake $S3 "$T/work b" repo-303 idle
+# A screen that is not an ancestor does not count, and a screen without a window number saves "-".
+fake $S3 "$T/work b" repo-303 idle STY=99999.x WINDOW=5
+fake $S6 "$T/work b" no-window idle STY=$$.x
+p6=${pids[-1]}
 # tm-404 runs in a tmux inside screen, and the nearer tmux wins.
 bash -c 'TMUX="$1,$$,0" TMUX_PANE=%1 STY=$2.x WINDOW=7 sleep 300 & echo $! >"$3"; wait' _ "$T/sock" $$ "$T/p4" &
 pids+=($!)
@@ -101,16 +106,20 @@ echo "{\"pid\":$!,\"sessionId\":\"$S5\",\"cwd\":\"/\",\"kind\":\"sdk\"}" >"$T/se
 
 out=$(PATH=$T/bin:$PATH bash "$B" save 2>&1)
 M=$T/state/manifest.tsv
-check "save warns about the busy session" '[[ $out == *"busy now"*warden-repo* ]]'
-check "save keeps the four live sessions, in window order" '[ "$(grep -v "^#" "$M" | cut -f6 | tr "\n" " ")" = "warden-repo repo-101 tm-404 repo-303 " ]'
+check "save warns about the busy session only" '[[ $out == *"busy now, will come back idle: warden-repo" ]]'
 check "the window and folder are recorded" 'grep -qP "^screen\t10\tidle\t$T/work a\t$S1\trepo-101$" "$M" && grep -qP "^tmux\tmain:3\t" "$M"'
+check "a screen that is not an ancestor, and a missing window, are recorded as -" 'grep -qP "^-\t-\tidle\t$T/work b\t$S3\t" "$M" && grep -qP "^screen\t-\tidle\t$T/work b\t$S6\t" "$M"'
+kill "$p6"
+rm "$T/sess/$p6.json"
+sed -i "/$S6/d" "$M"
+check "save keeps the four live sessions, in window order" '[ "$(grep -v "^#" "$M" | cut -f6 | tr "\n" " ")" = "warden-repo repo-101 tm-404 repo-303 " ]'
 
 # Each broken registry entry stops save and keeps the old manifest.
 cp "$M" "$T/m.before"
 sleep 300 &
 pids+=($!)
 bad=$T/sess/$!.json
-for entry in '{"cwd":"/","kind":"interactive"}' '{"sessionId":"'$S5'","cwd":"/' \
+for entry in '' '{"cwd":"/","kind":"interactive"}' '{"sessionId":"'$S5'","cwd":"/' \
     '{"sessionId":"'$S5'","cwd":"/a\tb","kind":"interactive"}' '{"sessionId":"'$S1'","cwd":"/","kind":"interactive"}'; do
     printf '%s' "$entry" >"$bad"
     check "save refuses $entry and keeps the old manifest" '! bash "$B" save >/dev/null 2>&1 && cmp -s "$M" "$T/m.before" && [ "$(ls "$T/state")" = manifest.tsv ]'
@@ -134,12 +143,12 @@ out=$(PATH=$T/bin:$PATH bash "$B" restore --dry-run --rename-re '-[0-9]+$' 2>&1)
 check "restore skips a session with no transcript" '[[ $out == *"skip repo-303: no transcript"* ]]'
 check "restore skips a folder that is gone and a bad id" '[[ $out == *"skip gone: $T/nowhere is gone"* && $out == *"skip glob: bad session id"* ]]'
 check "a session listed twice resumes once" '[ "$(grep -c -- "--resume $S2" <<<"$out")" = 1 ]'
-check "a name matching --rename-re gets no --name" '[[ $out == *"repo-101: cd ${sq}$T/work a${sq} && ${sq}$RESPAWN_CLAUDE${sq} --resume $S1"$'"'\n'"'* ]]'
+check "a name matching --rename-re gets no --name" '[[ $out == *"repo-101: cd ${sq}$T/work a${sq} && ${sq}$RESPAWN_CLAUDE${sq} --resume $S1$NL"* ]]'
 check "another name is kept with --name" '[[ $out == *"--resume $S2 ${sq}--name=warden-repo${sq}"* ]]'
 check "restore picks screen from the manifest, with tmux installed" '[[ $out == *"in screen session"* ]]'
 check "a dry run launches nothing" '[ ! -e "$T/state/launch" ] && [ ! -e "$T/claude.log" ] && [ ! -e "$T/tmux.log" ]'
 check "the default claude is left unquoted for an alias" '[[ $(RESPAWN_CLAUDE= bash "$B" restore --dry-run 2>&1) == *" && claude --resume $S2 "* ]]'
-check "restore refuses a bad --mux" '! bash "$B" restore --mux xterm >/dev/null 2>&1'
+check "restore refuses a bad --mux" '[[ $(bash "$B" restore --mux xterm 2>&1) == *"must be screen or tmux"* ]]'
 cp "$T/m.saved" "$M"
 mkdir -p "$T/nohead"
 {
@@ -147,8 +156,17 @@ mkdir -p "$T/nohead"
     grep "$S2" "$M" | sed "s/^screen${TAB}2/-${TAB}-/"
 } >"$T/nohead/manifest.tsv"
 check "restore works with no screen or tmux in the manifest" '[[ $(RESPAWN_DIR=$T/nohead bash "$B" restore --dry-run 2>&1) == *"1 sessions would resume"* ]]'
+{
+    head -1 "$M"
+    grep -v "^#" "$M" | sed "s/^screen/tmux/"
+    grep "$S1" "$M"
+} >"$T/nohead/manifest.tsv"
+check "restore picks tmux when most sessions ran in it" '[[ $(RESPAWN_DIR=$T/nohead PATH=$T/bin:$PATH bash "$B" restore --dry-run 2>&1) == *"in tmux session"* ]]'
 sed 1d "$M" >"$T/nohead/manifest.tsv"
 check "restore refuses a manifest with no header" '! RESPAWN_DIR=$T/nohead bash "$B" restore --dry-run >/dev/null 2>&1'
+mkdir -p "$T/ca^ret"
+cp "$M" "$T/ca^ret/manifest.tsv"
+check "restore refuses a folder that screen would interpret" '[[ $(RESPAWN_DIR=$T/ca^ret bash "$B" restore --dry-run 2>&1) == *"screen would interpret"* ]]'
 
 if command -v screen >/dev/null; then
     # A name that screen would expand still gets its window, under a plain title.
@@ -167,6 +185,7 @@ else
     echo "skip screen is not installed"
 fi
 
+# repo-303 has no transcript, so three sessions get a window.
 rc=0
 out=$(PATH=$T/bin:$PATH bash "$B" restore --mux tmux --session s 2>&1) || rc=$?
 want="new-session|-d|-s|s|-n|warden-repo|/bin/sh '$T/state/launch/$S2.sh'|
@@ -193,13 +212,26 @@ check "wait times out and names who is missing" '[ "$rc" = 1 ] && [[ $out == *"n
 CLAUDE_PID=$p2 bash "$B" ready
 check "ready marks the session named by CLAUDE_PID" '[ -e "$T/state/ready/$S2" ]'
 check "ready refuses outside a Claude session" '! bash "$B" ready 2>/dev/null'
-bash -c 'echo "{\"sessionId\":\"'$S3'\",\"kind\":\"interactive\"}" >"$RESPAWN_SESSIONS/$$.json"; bash "$1" ready' _ "$B"
+bash -c 'echo "{\"sessionId\":\"'$S3'\",\"kind\":\"interactive\"}" >"$RESPAWN_SESSIONS/$$.json"; bash "$1" ready; true' _ "$B"
 check "ready finds its own session among its ancestors" '[ -e "$T/state/ready/$S3" ]'
+cp "$T/state/ready/.expected" "$T/expected"
+awk -F'\t' -v OFS='\t' -v p="$p1" '$2 == p {$3 = 1} 1' "$T/expected" >"$T/state/ready/.expected"
+check "wait counts a reused pid as gone" '[ "$(bash "$B" wait 0)" = "all sessions ready" ]'
+cp "$T/expected" "$T/state/ready/.expected"
+bash "$B" wait 5 >"$T/wait.out" &
+wp=$!
+sleep 0.5
 kill "$p1"
-wait "$p1" 2>/dev/null || true
 rc=0
-out=$(bash "$B" wait 5) || rc=$?
-check "wait ends once the rest are ready or gone" '[ "$rc" = 0 ] && [ "$out" = "all sessions ready" ]'
-check "wait needs drain-start first" '! RESPAWN_DIR=$T/none bash "$B" wait 0 2>/dev/null'
+wait "$wp" || rc=$?
+check "wait ends once the rest are ready or gone" '[ "$rc" = 0 ] && [ "$(cat "$T/wait.out")" = "all sessions ready" ]'
+check "wait needs drain-start first" '[[ $(RESPAWN_DIR=$T/none bash "$B" wait 0 2>&1) == *"run drain-start first"* ]]'
+
+# A session registered without procStart is still waited for.
+sleep 300 &
+pids+=($!)
+echo "{\"sessionId\":\"$S6\",\"name\":\"no-start\",\"kind\":\"interactive\"}" >"$T/sess/$!.json"
+bash "$B" drain-start >/dev/null
+check "wait waits for a session with no procStart" '[[ $(bash "$B" wait 0) == *"not ready: "*no-start* ]]'
 
 exit $fail

@@ -34,7 +34,7 @@ EOF
     exit 2
 }
 
-# Field N of /proc/PID/stat, counted after the command name, which may hold spaces.
+# Print field N of /proc/PID/stat, counted past the command name, which may hold spaces.
 stat_of() {
     local s
     s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
@@ -57,10 +57,13 @@ live_sessions() {
         pid=${pid%.json}
         case $pid in '' | *[!0-9]*) continue ;; esac
         kill -0 "$pid" 2>/dev/null || continue
-        # Claude Code rewrites the file as it works, so a failed read gets one retry.
-        meta=$(jq -r "$prog" "$f" 2>/dev/null) ||
-            meta=$(sleep 0.2 && jq -r "$prog" "$f" 2>/dev/null) ||
-            die "cannot read $f"
+        # Claude Code rewrites the file as it works, so an empty or failed read gets one retry.
+        meta=$(jq -r "$prog" "$f" 2>/dev/null) || meta=""
+        if [ -z "$meta" ]; then
+            sleep 0.2
+            meta=$(jq -r "$prog" "$f" 2>/dev/null) || meta=""
+        fi
+        [ -n "$meta" ] || die "cannot read $f"
         [ "${meta%% *}" = interactive ] || continue
         alive "$pid" "${meta#* }" || continue
         printf '%s\t%s\n' "$pid" "$f"
@@ -72,7 +75,7 @@ env_of() { { tr '\0' '\n' <"/proc/$1/environ" || true; } 2>/dev/null | sed -n "s
 # Print "screen <window>" or "tmux <session:window>" for a pid, or "- -" when neither is known.
 # The nearest ancestor wins, so a tmux run inside screen reports tmux.
 mux_of() {
-    local sty tm spid=- tpid=- p w=$1
+    local sty tm win spid=- tpid=- p w=$1
     sty=$(env_of "$1" STY)
     tm=$(env_of "$1" TMUX)
     [ -z "$sty" ] || spid=${sty%%.*}
@@ -82,11 +85,13 @@ mux_of() {
     fi
     while p=$(ppid_of "$w") && [ "${p:-0}" -gt 1 ]; do
         if [ "$p" = "$spid" ]; then
-            echo "screen $(env_of "$1" WINDOW | tr -d '\t')"
+            win=$(env_of "$1" WINDOW | tr -d '\t')
+            echo "screen ${win:--}"
             return
         fi
         if [ "$p" = "$tpid" ]; then
-            echo "tmux $(tmux -S "${tm%%,*}" display-message -p -t "$(env_of "$1" TMUX_PANE)" '#{session_name}:#{window_index}' 2>/dev/null | tr -d '\t' || echo -)"
+            win=$(tmux -S "${tm%%,*}" display-message -p -t "$(env_of "$1" TMUX_PANE)" '#{session_name}:#{window_index}' 2>/dev/null | tr -d '\t') || win=""
+            echo "tmux ${win:--}"
             return
         fi
         w=$p
@@ -144,7 +149,7 @@ show() {
 
 q() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 
-# title_of NAME SID: a window title that neither screen nor tmux interprets.
+# title_of NAME SID: print a window title that screen and tmux take literally.
 title_of() {
     local t=${1//[^A-Za-z0-9._-]/-}
     echo "${t:-$2}"
@@ -175,12 +180,12 @@ live_names() {
     list=$(live_sessions)
     while IFS=$'\t' read -r _ f; do
         [ -n "$f" ] || continue
-        jq -r '[.sessionId // "", .name // ""] | map(tostring | gsub("[\t\n]"; " ")) | join("\t")' "$f" 2>/dev/null || true
+        jq -r '[.sessionId // "", .name // ""] | map(tostring | gsub("[\t\n]"; " ") | if . == "" then "-" else . end) | join("\t")' "$f" 2>/dev/null || true
     done <<<"$list"
 }
 
 restore() {
-    local mux="" mux_session=claude re="" dry=0 cwd sid name cmd n=0 shell claude live launch launched=()
+    local mux="" mux_session=claude re="" dry=0 cwd sid name cmd inner n=0 shell claude live launch launched=()
     while [ $# -gt 0 ]; do
         case $1 in
         --mux)
@@ -210,8 +215,8 @@ restore() {
     fi
     case $mux in screen | tmux) ;; *) die "--mux must be screen or tmux" ;; esac
     [ "$dry" = 1 ] || command -v "$mux" >/dev/null || die "$mux is not installed"
-    # screen expands these in the path of each window's launch script.
-    [[ $DIR != *[\$\\\"\'[:cntrl:]]* ]] || die "$DIR holds a quote, a backslash, a \$ or a control character; set RESPAWN_DIR"
+    # screen interprets other characters in the path of each window's launch script.
+    [[ $DIR =~ ^[A-Za-z0-9\ ./_+,:@=~-]+$ ]] || die "$DIR holds a character screen would interpret; set RESPAWN_DIR"
     # The launch script quotes for a POSIX shell, so fish and tcsh users get bash.
     shell=${SHELL:-/bin/bash}
     case ${shell##*/} in bash | zsh | sh | dash | ksh) ;; *) shell=/bin/bash ;; esac
@@ -246,9 +251,10 @@ restore() {
         launch=$DIR/launch/$sid.sh
         mkdir -p "$DIR/launch"
         # An interactive shell loads the user's claude wrapper, and stays open when claude exits.
-        printf 'cd %s || exit 1\nexec %s -ic %s\n' "$(q "$cwd")" "$(q "$shell")" "$(q "$cmd; exec $(q "$shell") -i")" >"$launch"
+        inner="$cmd; exec $(q "$shell") -i"
+        printf 'cd %s || exit 1\nexec %s -ic %s\n' "$(q "$cwd")" "$(q "$shell")" "$(q "$inner")" >"$launch"
         open_window "$mux" "$mux_session" "$(title_of "$name" "$sid")" "$launch"
-        launched+=("$sid"$'\t'"$name")
+        launched+=("$sid"$'\t'"${name:-$sid}")
         sleep "${RESPAWN_DELAY:-2}"
     done < <(grep -v '^#' "$MAN")
     if [ "$dry" = 1 ]; then
@@ -266,14 +272,14 @@ check_back() {
         now=$(live_names)
         missing=""
         for row in "$@"; do
-            grep -q "^${row%%$'\t'*}"$'\t' <<<"$now" || missing+="${row#*$'\t'} "
+            IFS=$'\t' read -r sid old <<<"$row"
+            grep -q "^$sid"$'\t' <<<"$now" || missing+="$old "
         done
         if [ -z "$missing" ] || [ "$SECONDS" -ge "$end" ]; then break; fi
         sleep 1
     done
     for row in "$@"; do
-        sid=${row%%$'\t'*}
-        old=${row#*$'\t'}
+        IFS=$'\t' read -r sid old <<<"$row"
         new=$(awk -F'\t' -v s="$sid" '$1 == s {print $2; exit}' <<<"$now")
         if [ -z "$new" ] || [ "$new" = "$old" ]; then continue; fi
         renamed+="$old"$'\t'"$new"$'\t'"$sid"$'\n'
@@ -286,7 +292,7 @@ check_back() {
     [ -z "$missing" ] || die "did not come back: $missing"
 }
 
-# The registry file of the Claude session that runs this command.
+# Print the registry file of the Claude session that runs this command.
 own_registry() {
     local p=${CLAUDE_PID:-$$} f
     while [ "${p:-0}" -gt 1 ]; do
@@ -304,7 +310,7 @@ drain_start() {
     mkdir -p "$READY"
     find "$READY" -mindepth 1 -maxdepth 1 -delete
     live_sessions | while IFS=$'\t' read -r pid f; do
-        jq -r --arg p "$pid" '[.sessionId // "", $p, .procStart // "", (if (.name // "") == "" then .sessionId // "" else .name end)] | map(tostring | gsub("[\t\n]"; " ")) | join("\t")' "$f"
+        jq -r --arg p "$pid" '[.sessionId // "", $p, .procStart // "", (if (.name // "") == "" then .sessionId // "" else .name end)] | map(tostring | gsub("[\t\n]"; " ") | if . == "" then "-" else . end) | join("\t")' "$f"
     done >"$READY/.expected"
     cut -f4 "$READY/.expected"
 }
@@ -323,7 +329,9 @@ wait_() {
     while :; do
         miss=""
         while IFS=$'\t' read -r sid pid start name; do
-            [[ $sid =~ $UUID ]] && [ -e "$READY/$sid" ] || ! alive "$pid" "$start" || miss+="$name "
+            [ "$start" != - ] || start=""
+            if [[ $sid =~ $UUID ]] && [ -e "$READY/$sid" ]; then continue; fi
+            if alive "$pid" "$start"; then miss+="$name "; fi
         done <"$READY/.expected"
         [ -n "$miss" ] || {
             echo "all sessions ready"

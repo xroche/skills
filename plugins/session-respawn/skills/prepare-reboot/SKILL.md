@@ -17,8 +17,7 @@ So each session must move what it still needs out of `/tmp`, and write down
 what to re-arm. You ask them to do it, wait until they all say they are ready,
 and then save the list. The script is
 `bash ${CLAUDE_PLUGIN_ROOT}/bin/claude-respawn`, written `claude-respawn`
-below. Give the other sessions and the user the full path, with
-`${CLAUDE_PLUGIN_ROOT}` expanded, because they cannot expand it.
+below. Give the other sessions and the user the full path, not the variable.
 
 ## 1. List the sessions
 

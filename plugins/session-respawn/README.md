@@ -47,13 +47,13 @@ It records each live interactive session: its screen or tmux window, folder,
 session id and name. The list goes to `~/.claude/respawn/manifest.tsv`, in the
 old window order. Delete a line to leave that session out.
 
-`restore` opens one window per line, titled with the session name. The window
+`restore` opens one window per line, titled after the session name. The window
 runs your shell as an interactive shell, so your own `claude` wrapper or alias
 applies. It runs `claude --resume <id> --name=<name>` there, and the shell
 stays open when Claude exits. It skips a session that already runs, a folder
-that is gone, and a session with no transcript, and says why.
+that is gone, a bad session id and a session with no transcript, and says why.
 
-Then `restore` waits up to 30 seconds for each session to come back. When a
+Then `restore` waits up to 30 seconds for the sessions to come back. When a
 session comes back under another name, because a launcher renamed it,
 `restore` prints the old name, the new name and the session id. It also
 appends them to `~/.claude/respawn/renamed.tsv`. When a session does not come
@@ -62,7 +62,7 @@ back, `restore` names it and exits with an error. Options:
 - `--mux screen|tmux` picks the multiplexer. The default is the one most
   sessions were saved from.
 - `--session NAME` names the screen or tmux session. The default is `claude`.
-- `--rename-re REGEX` does not pass `-n` to names that match. Use it when a
+- `--rename-re REGEX` does not pass `--name` to names that match. Use it when a
   launcher gives each session a name, such as one ending in its process id.
 - `--dry-run` prints what would run.
 
@@ -87,4 +87,3 @@ ln -s ~/.claude/plugins/marketplaces/xroche-skills/plugins/session-respawn/bin/c
   bash, so a `claude` alias defined only in that shell does not apply.
 - **It types nothing.** `restore` creates new windows and gives each one a
   command to run. It never sends keys to a window that already exists.
-
