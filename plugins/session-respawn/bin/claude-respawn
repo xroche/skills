@@ -2,6 +2,8 @@
 # Save the live interactive Claude Code sessions, and resume them all after a reboot
 # in GNU screen or tmux windows. Run with no argument for the usage.
 set -euo pipefail
+# A die inside $(...) must stop the caller too.
+shopt -s inherit_errexit
 
 CFG=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 REGISTRY=${RESPAWN_SESSIONS:-$CFG/sessions}
@@ -63,7 +65,7 @@ live_sessions() {
             sleep 0.2
             meta=$(jq -r "$prog" "$f" 2>/dev/null) || meta=""
         fi
-        [ -n "$meta" ] || die "cannot read $f"
+        if [ -z "$meta" ] || [[ $meta == *$'\n'* ]]; then die "cannot read $f"; fi
         [ "${meta%% *}" = interactive ] || continue
         alive "$pid" "${meta#* }" || continue
         printf '%s\t%s\n' "$pid" "$f"
@@ -180,7 +182,7 @@ live_names() {
     list=$(live_sessions)
     while IFS=$'\t' read -r _ f; do
         [ -n "$f" ] || continue
-        jq -r '[.sessionId // "", .name // ""] | map(tostring | gsub("[\t\n]"; " ") | if . == "" then "-" else . end) | join("\t")' "$f" 2>/dev/null || true
+        jq -r '[.sessionId // "", .name // ""] | map(tostring | gsub("[\t\n]"; " ")) | join("\t")' "$f" 2>/dev/null || true
     done <<<"$list"
 }
 
@@ -309,6 +311,7 @@ own_registry() {
 drain_start() {
     mkdir -p "$READY"
     find "$READY" -mindepth 1 -maxdepth 1 -delete
+    # read merges empty tab-separated fields, so an empty one is written as "-".
     live_sessions | while IFS=$'\t' read -r pid f; do
         jq -r --arg p "$pid" '[.sessionId // "", $p, .procStart // "", (if (.name // "") == "" then .sessionId // "" else .name end)] | map(tostring | gsub("[\t\n]"; " ") | if . == "" then "-" else . end) | join("\t")' "$f"
     done >"$READY/.expected"
