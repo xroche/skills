@@ -169,6 +169,7 @@ check "restore works with no screen or tmux in the manifest" '[[ $(RESPAWN_DIR=$
     head -1 "$M"
     grep "$S1" "$M"
     grep -v "^#" "$M" | sed "s/^screen/tmux/"
+    grep "$S2" "$M"
 } >"$T/nohead/manifest.tsv"
 check "restore picks tmux when most sessions ran in it" '[[ $(RESPAWN_DIR=$T/nohead PATH=$T/bin:$PATH bash "$B" restore --dry-run 2>&1) == *"in tmux session"* ]]'
 sed 1d "$M" >"$T/nohead/manifest.tsv"
@@ -189,7 +190,7 @@ if command -v screen >/dev/null; then
     rc=0
     out=$(RESPAWN_WAIT=20 bash "$B" restore --session "$SCR" 2>&1) || rc=$?
     check "screen: restore sees every session come back" '[ "$rc" = 0 ] && [[ $out == *"started 5 sessions"* ]]'
-    check "screen: each claude starts in its folder with its arguments" 'grep -qxF "$T/work b|--resume $S2 --name=warden-repo" "$T/claude.log" && grep -qxF "$T/work a|--resume $S1 --name=repo-101" "$T/claude.log" && grep -qxF "$T/work a|--resume $S5 --name=we\\ird \${HOME}" "$T/claude.log"'
+    check "screen: each claude starts in its folder with its arguments" 'grep -qxF "$T/work b|--resume $S2 --name=warden-repo" "$T/claude.log" && grep -qxF "$T/work a|--resume $S1 --name=repo-101" "$T/claude.log" && grep -qxF "$T/work a|--resume $S5 --name=we\\ird \${HOME}" "$T/claude.log" && grep -qxF "$T/work b|--resume $S7" "$T/claude.log"'
     check "screen: windows carry plain titles" '[[ $(screen -S "$SCR" -Q windows) == *warden-repo*repo-101*we-ird---HOME-* ]]'
     check "screen: a changed name is recorded in renamed.tsv" '[ "$(cat "$T/state/renamed.tsv")" = "repo-101${TAB}repo-999${TAB}$S1" ]'
     quit_screens
